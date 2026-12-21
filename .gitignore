@@ -8,3 +8,4 @@ db.sqlite
 .swiftpm
 .vscode
 .env
+build/
