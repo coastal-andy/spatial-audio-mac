@@ -1,14 +1,84 @@
 <img align="right" width="200" src="icon.png"/>
 
-# Spotify Spatial Audio
-Enjoy spatial audio on your [AirPods](https://support.apple.com/en-us/HT211775#:~:text=Make%20sure%20that%20you%27re%20wearing%20your-,AirPods%20Pro%20(1st%20or%C2%A02nd%20generation)%2C%C2%A0AirPods%20Max%2C%20AirPods%20(3rd%20generation)%2C%20Beats%20Fit%20Pro%2C%C2%A0or%20Beats%20Studio%20Pro,-%2C%C2%A0and%20that%20they%27re%20connected%20to%20your%20Mac) directly from the Spotify app on macOS
+# Spatial Audio for Mac
+Plays the sound of any Mac app as spatial audio: Spotify, YouTube in the browser, videos, games. It creates a virtual 7.1.4 speaker setup around and above you, with head tracking on AirPods and Beats.
 
-## Usage
-* Download latest .zip file from the [Releases](https://github.com/DervexHero/SpotifySpatialAudio/releases) page
-* Unzip the downloaded archive
-* Run the app & follow on screen instructions
-* Place app in the Applications directory (optional)
-* Add login item, Settings > General > Login Items > click + (optional)
+There is no login, no browser extension and no virtual audio driver.
 
-## Demo
-<img src="demo.gif"/>
+<img width="320" src="docs/panel.png" alt="The menu bar panel with a map of the virtual speakers, presets and sliders"/>
+
+## Is this Dolby Atmos?
+Not by itself. Apps like Spotify send stereo, and a real Atmos mix contains separate objects that a stereo stream does not have. For those apps this one splits the mix into voice, instruments and ambience, places them on the 7.1.4 speaker layout Atmos uses, and renders that with Apple's spatial mixer.
+
+**Real Dolby Atmos** works on the Mac in Apple Music and Apple TV. macOS renders it for AirPods with head tracking, so this app leaves both alone. In Music, turn it on under Settings, Playback, Dolby Atmos.
+
+## Requirements
+* macOS 14.4 or later
+* Any headphones or speakers. Head tracking needs AirPods Pro, AirPods Max, AirPods (3rd generation or later) or Beats with motion sensors
+
+## Install
+Needs the Xcode Command Line Tools (`xcode-select --install`).
+
+```bash
+./scripts/build.sh install
+```
+
+This builds the app, puts it in Applications and opens it. Run it again to update. macOS asks for two permissions:
+
+| Permission | Used for |
+| --- | --- |
+| System Audio Recording | Receiving the sound of other apps. Nothing is recorded or sent anywhere |
+| Motion & Fitness | Head tracking. Optional |
+
+Until the first permission is granted, everything simply plays as usual.
+
+## Use
+Everything is in the menu bar panel.
+
+* **Hold to hear the original** compares with plain stereo at the same loudness
+* **Studio, Immersive, Cinema, Live** set the room and how much moves away from the front
+* **Immersion** and **Height** scale the surround and ceiling speakers
+* **Warmth** adds up to 6 dB of low end. At 0 % the tone is that of the original
+* **Apps** lists the apps that played something, with a switch for each
+* **Automatic, Headphones, Speakers** choose how to render. Change it if a Bluetooth speaker is treated as headphones
+* **Recenter** makes the direction you are facing the front. This also happens by itself after you face another way for a few seconds
+
+### Apps that are left alone
+| What | Why |
+| --- | --- |
+| Apple Music, Apple TV | They play real Dolby Atmos, which capturing would reduce to stereo |
+| FaceTime, Zoom, Teams, Discord, Slack, WhatsApp, Webex, Skype | Voices stay clear |
+| Any app while it uses the microphone | Covers calls in a browser tab |
+| Logic Pro, GarageBand, Final Cut Pro, Ableton Live | Mixing needs the real signal without delay |
+| Apps that play on another output than the Mac's | Their sound stays where you sent it |
+| System sounds and Siri | They are not part of an app |
+
+All but the last two can be changed on the Apps page.
+
+If macOS's own *Spatialize Stereo* is on in Control Center, turn it off. Otherwise the effect may be applied twice.
+
+## How it works
+1. A Core Audio process tap receives the output of the captured apps and silences the original while this app is reading it. If this app quits, the others are audible again.
+2. `Upmixer.c` compares left and right in each frequency band. Shared sound goes to the centre, hard-panned sound to the sides, and unrelated sound (reverb, pads, room) to the side, rear and ceiling speakers. Bass stays in front.
+3. `Engine.c` renders the 12 channels with `AUSpatialMixer`, using your personalized spatial audio profile if you have one, matches the loudness and the tonal balance to the original, and turns very loud songs down slightly, so peaks are not squashed.
+
+The sound is delayed by about 45 ms. That is small for video, but can be felt in fast games. Switch those off on the Apps page.
+
+## Problems
+* **"Permission needed" although it is allowed:** remove the app from the list under Privacy & Security, Screen & System Audio Recording, then open it again.
+* **One app is silent:** switch it off on the Apps page. Some protected streams may not allow capturing.
+* **Anything else:** `log stream --level info --predicate 'subsystem == "io.github.spotifyspatialaudio"'` shows what the app is doing.
+
+## Development
+`./scripts/test.sh` runs the audio, app rule and panel tests.
+
+| Folder | Contents |
+| --- | --- |
+| `Sources/SpatialCore` | Upmixer and render engine in C. Its own code takes no locks and allocates no memory on the audio thread |
+| `Sources/SpotifySpatialAudio` | Capture, app rules, head tracking and the menu bar panel in Swift |
+| `Tests` | Audio, app rule and panel tests |
+
+[CHANGELOG.md](CHANGELOG.md) explains what changed since version 1 and why.
+
+## Credits
+Based on [Spotify Spatial Audio](https://github.com/DervexDev/SpotifySpatialAudio) by Dervex, which had the original idea and the icon. Licensed under the [Apache License 2.0](LICENSE.md). Not affiliated with Apple, Dolby or Spotify.
