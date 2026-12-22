@@ -94,17 +94,22 @@ private func sine(_ f: Double, _ level: Double, seconds: Double) -> [Float] {
     /// Through the whole engine, so also: the loudness matching does not take the bass back.
     @Test(arguments: outputs) func theBassArrivesAtTheEar(output: ssa_output_type) {
         let (l, r) = song(8), from = 48000 * 3
-        func run(_ quiet: Float) -> [Float] {
+        func run(_ quiet: Float) -> (out: [Float], personal: Bool) {
             let e = ssa_engine_create(48000, output, nil)!
             defer { ssa_engine_destroy(e) }
             ssa_engine_set_params(e, atrium)
             ssa_engine_set_night(e, quiet)
             waitForRoom(e)
-            return play(e, l, r)
+            return (play(e, l, r), ssa_engine_uses_personalized_hrtf(e))
         }
-        let plain = run(0)
-        for quiet: Float in [8, 16, 24] {
-            let out = run(quiet)
+        // macOS changes the listener's profile when AirPods connect or disconnect. Sounds made
+        // with different profiles cannot be compared, so start over if that happens on the way.
+        var runs = [Float(0), 8, 16, 24].map { (quiet: $0, result: run($0)) }
+        for _ in 0..<3 where Set(runs.map(\.result.personal)).count > 1 { runs = runs.map { ($0.quiet, run($0.quiet)) } }
+        #expect(Set(runs.map(\.result.personal)).count == 1, "the profile kept changing")
+        let plain = runs[0].result.out
+        for (quiet, result) in runs.dropFirst() {
+            let out = result.out
             func lift(_ f: Float) -> Double { Double(level(out[from...], at: f) - level(plain[from...], at: f)) }
             for f in [50.0, 100, 200, 8000] {
                 let row = EqualLoudness.table.first { $0.f == f }!, got = lift(Float(f)) - lift(1000)
@@ -316,7 +321,7 @@ private final class MainEngine {
 @Suite struct NightOffTests {
     /// Plays the same music through both engines, with changes on the way.
     private func compare(_ output: ssa_output_type, fs: Double, warmth: Float, gain: Float,
-                         night: (Double) -> Float) throws -> (main: [Float], now: [Float]) {
+                         night: (Double) -> Float) throws -> (main: [Float], now: [Float], limiter: Float) {
         let main = try MainEngine.shared.get()
         let a = try #require(main.create(fs, output, nil)), b = try #require(ssa_engine_create(fs, output, nil))
         defer { main.destroy(a); ssa_engine_destroy(b) }
@@ -353,7 +358,7 @@ private final class MainEngine {
             } }
             pos += n
         }
-        return (outA + unusedA, outB + unusedB)
+        return (outA + unusedA, outB + unusedB, ssa_engine_read_meters(b).limiter)
     }
 
     /// Apple's FFT rounds the last bit differently if its memory does not start at a multiple of
@@ -374,7 +379,7 @@ private final class MainEngine {
     @Test(arguments: outputs, [24000.0, 44100, 48000, 96000]) func offIsMainBitForBit(output: ssa_output_type, fs: Double) throws {
         for (warmth, gain) in [(Float(0), Float(1)), (4.2, 3)] { // the second one drives the limiter
             let identical = try onceIdentical {
-                let (main, now) = try compare(output, fs: fs, warmth: warmth, gain: gain) { _ in 0 }
+                let (main, now, _) = try compare(output, fs: fs, warmth: warmth, gain: gain) { _ in 0 }
                 let audible = rms(main[...]) > 0.02
                 #expect(audible)
                 return (main[...], now[...])
@@ -384,12 +389,15 @@ private final class MainEngine {
     }
 
     /// The comparison has to notice night mode, and nothing may be left of it after switching off.
+    /// Quiet enough for the limiter to rest: once it has worked it stays at 0.9999, as in main, so
+    /// the extra peaks of night mode would show for ever, by 0.001 dB.
     @Test func switchedOffAgainIsMainBitForBit() throws {
         let identical = try onceIdentical {
-            let (main, now) = try compare(SSA_OUTPUT_HEADPHONES, fs: 48000, warmth: 0, gain: 0.5) { $0 < 0.8 ? 16 : 0 }
+            let (main, now, limiter) = try compare(SSA_OUTPUT_HEADPHONES, fs: 48000, warmth: 0, gain: 0.3) { $0 < 0.8 ? 16 : 0 }
             let during = 9600..<38400, after = (48000 * 5 / 2)..<(48000 * 4)
             let heard = zip(main[during], now[during]).map { abs($0 - $1) }.max()!
-            #expect(heard > 0.05)
+            #expect(heard > 0.03)
+            #expect(limiter == 1)
             return (main[after], now[after])
         }
         #expect(identical)
