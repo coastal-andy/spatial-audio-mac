@@ -83,6 +83,9 @@ final class AppModel: ObservableObject {
         meters.pose = pose
     }
 
+    /// For tests.
+    func show(volume: Double?) { snapshot.volume = volume }
+
     func start() { pipeline.start(settings) }
 
     /// A slider sends many values a second. Only the last one is worth writing down.

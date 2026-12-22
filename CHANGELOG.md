@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* **Night mode**, a switch in the panel that is off by default. Music at low volume sounds as full as at normal volume: more lows and slightly more highs, following the equal-loudness curves of ISO 226 and the volume of the Mac, and quiet passages come up by as much as 6 dB.
+* Loud songs get quieter while it works, because the added bass needs room below full scale. The alternative would be a limiter that squashes it.
+* Atrium itself is unchanged. With night mode off, every sample is identical to 4.0.1.
+
 ## 4.0.1
 
 * Updates keep the audio permission. Every version is now signed with the same certificate, so macOS recognises an update as the same app. Coming from 4.0 or earlier, it asks one last time.

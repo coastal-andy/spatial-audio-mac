@@ -5,7 +5,7 @@ Plays the sound of any Mac app as spatial audio: Spotify, YouTube in the browser
 
 There is no login, no browser extension and no virtual audio driver.
 
-<img width="320" src="docs/panel.png" alt="The menu bar panel with a map of the virtual speakers and two sliders"/>
+<img width="320" src="docs/panel.png" alt="The menu bar panel with a map of the virtual speakers, two sliders and the night mode switch"/>
 
 ## Atrium
 The app has one sound, called Atrium. It follows the steps macOS takes when it spatializes stereo:
@@ -54,9 +54,24 @@ Everything is in the menu bar panel.
 * **Hold to hear the original** compares with plain stereo at a similar loudness
 * **Immersion** sets how much ambience comes from behind you. 100 % is what macOS uses
 * **Warmth** adds up to 6 dB of low end
+* **Night mode** makes music at low volume sound as full as at normal volume. See below. Off by default
 * **Apps** lists the apps that played something, with a switch for each
 * **Automatic, Headphones, Speakers** choose how to render. Change it if a Bluetooth speaker is treated as headphones
 * **Head tracking** keeps the sound in place when you turn your head. **Recenter** makes the direction you are facing the front. This also happens by itself after you face another way for a few seconds
+
+### Night mode
+The ear loses the lows, and a little of the highs, when music gets quieter. Night mode follows the volume of the Mac and puts them back, using the equal-loudness curves of the ISO 226 standard. It also lifts quiet passages by up to 6 dB, so they do not disappear.
+
+| Volume of the Mac | Lows (50 Hz) | Highs (10 kHz) |
+| --- | --- | --- |
+| 75 % and more | unchanged | unchanged |
+| 62 % | +3 dB | +0.5 dB |
+| 50 % | +6 dB | +1 dB |
+| 37 % and less | +9 dB | +1.5 dB |
+
+The values compare with the voices. macOS does not tell how loud music really is at your ear, so the app assumes that 75 % is a normal volume. Outputs that hide their volume, such as many displays, get a medium correction.
+
+**Loud songs get quieter with it**, by about 4 dB at half volume. They already use the full range, so the added bass needs room. Turn the volume up a step or two instead of having the bass squashed.
 
 ### Apps that are left alone
 | What | Why |
@@ -77,6 +92,7 @@ If macOS's own *Spatialize Stereo* is on for an app, turn it off or switch the a
 2. `Upmixer.c` compares left and right in each frequency band and spreads the sound over 5.1 channels. macOS does the same before it renders stereo. The code here is new; its proportions were measured by playing test signals through the upmix of macOS 27, and tests pin them.
 3. `Engine.c` renders those channels with Apple's public `AUSpatialMixer`, set up with `aumx-3dem-appl-headphone-general-stereo.aupreset`. This file is part of macOS and is read at run time. It holds the speaker angles, the room and the tone. Its place is not documented, so without it the mixer runs with its plain settings.
 4. The loudness is matched to the original, and very loud songs are turned down slightly, so peaks are not squashed.
+5. `Night.c` is night mode. It works on the finished sound, so directions and room stay the same, and it sees the music 40 ms ahead, so it is ready before a loud part arrives. While it is off, or the volume is normal, every sample is identical to the sound without it. A test compares this with the version from before night mode.
 
 ## Problems
 * **"Permission needed" although it is allowed:** remove the app from the list under Privacy & Security, Screen & System Audio Recording, then open it again.
@@ -84,12 +100,12 @@ If macOS's own *Spatialize Stereo* is on for an app, turn it off or switch the a
 * **Anything else:** `log stream --level info --predicate 'subsystem == "io.github.spotifyspatialaudio"'` shows what the app is doing.
 
 ## Development
-`./scripts/test.sh` runs the tests. `./scripts/make-certificate.sh` creates a signing certificate, so your own builds keep the audio permission too. `./scripts/release.sh` tests, builds for both processors and publishes the version in `Resources/Info.plist`.
+`./scripts/test.sh` runs the tests. One of them needs the git history, so use a full clone. `./scripts/make-certificate.sh` creates a signing certificate, so your own builds keep the audio permission too. `./scripts/release.sh` tests, builds for both processors and publishes the version in `Resources/Info.plist`.
 
 | Folder | Contents |
 | --- | --- |
-| `Sources/SpatialCore` | Upmixer and render engine in C. Its own code takes no locks and allocates no memory on the audio thread |
-| `Sources/SpotifySpatialAudio` | Capture, app rules, head tracking and the menu bar panel in Swift |
+| `Sources/SpatialCore` | Upmixer, render engine and night mode in C. Its own code takes no locks and allocates no memory on the audio thread |
+| `Sources/SpotifySpatialAudio` | Capture, app rules, volume, head tracking and the menu bar panel in Swift |
 | `Tests` | Audio, app rule and panel tests |
 
 [CHANGELOG.md](CHANGELOG.md) explains what changed and why.

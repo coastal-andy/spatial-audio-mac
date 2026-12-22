@@ -18,7 +18,7 @@ private struct Noise {
     }
 }
 
-private func noise(_ count: Int, seed: UInt64, gain: Float = 0.2) -> [Float] {
+func noise(_ count: Int, seed: UInt64, gain: Float = 0.2) -> [Float] {
     var n = Noise(seed)
     // Low-passed, so the spectrum is closer to music than white noise is.
     var lp: Float = 0
@@ -28,14 +28,14 @@ private func noise(_ count: Int, seed: UInt64, gain: Float = 0.2) -> [Float] {
     }
 }
 
-private func db(_ x: Float) -> Float { 20 * log10(max(x, 1e-9)) }
+func db(_ x: Float) -> Float { 20 * log10(max(x, 1e-9)) }
 
-private func rms(_ x: ArraySlice<Float>) -> Float {
+func rms(_ x: ArraySlice<Float>) -> Float {
     (x.reduce(0) { $0 + $1 * $1 } / Float(max(x.count, 1))).squareRoot()
 }
 
-private let atrium = ssa_params(surround: 1, warmth: 0)
-private let outputs = [SSA_OUTPUT_HEADPHONES, SSA_OUTPUT_BUILTIN_SPEAKERS, SSA_OUTPUT_EXTERNAL_SPEAKERS]
+let atrium = ssa_params(surround: 1, warmth: 0)
+let outputs = [SSA_OUTPUT_HEADPHONES, SSA_OUTPUT_BUILTIN_SPEAKERS, SSA_OUTPUT_EXTERNAL_SPEAKERS]
 
 private func upmix(_ l: [Float], _ r: [Float], crossover: Bool = true, fs: Double = 48000, blocks: [Int] = [256]) -> [[Float]] {
     let u = ssa_upmixer_create(fs, crossover)!
@@ -67,7 +67,7 @@ private func render(_ l: [Float], _ r: [Float], _ params: ssa_params = atrium, f
 }
 
 /// Drives one engine block by block, as a device does.
-private func play(_ e: OpaquePointer, _ l: [Float], _ r: [Float]? = nil, each: () -> Void = {}) -> [Float] {
+func play(_ e: OpaquePointer, _ l: [Float], _ r: [Float]? = nil, each: () -> Void = {}) -> [Float] {
     var out: [Float] = [], a = [Float](repeating: 0, count: 480), b = a
     let r = r ?? l
     for start in stride(from: 0, to: l.count - 479, by: 480) {
@@ -81,7 +81,7 @@ private func play(_ e: OpaquePointer, _ l: [Float], _ r: [Float]? = nil, each: (
 }
 
 /// macOS loads the room in the background, which takes real time.
-private func waitForRoom(_ e: OpaquePointer) {
+func waitForRoom(_ e: OpaquePointer) {
     for _ in 0..<80 {
         _ = play(e, [Float](repeating: 0, count: 480))
         usleep(10_000)
@@ -89,7 +89,7 @@ private func waitForRoom(_ e: OpaquePointer) {
 }
 
 /// Level around one frequency, through a resonator about half an octave wide.
-private func level(_ x: ArraySlice<Float>, at f: Float) -> Float {
+func level(_ x: ArraySlice<Float>, at f: Float) -> Float {
     let w = 2 * Float.pi * f / 48000, alpha = sin(w) / 6, a0 = 1 + alpha
     let b = alpha / a0, a1 = -2 * cos(w) / a0, a2 = (1 - alpha) / a0
     var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0, sum: Float = 0
@@ -102,7 +102,7 @@ private func level(_ x: ArraySlice<Float>, at f: Float) -> Float {
 }
 
 /// Strong mono lows, a centred part and wide ambience, as in most songs.
-private func song(_ seconds: Int) -> ([Float], [Float]) {
+func song(_ seconds: Int) -> ([Float], [Float]) {
     let n = 48000 * seconds, mid = noise(n, seed: 40), a = noise(n, seed: 41, gain: 0.12), b = noise(n, seed: 42, gain: 0.12)
     var bass: Float = 0
     let low = noise(n, seed: 43, gain: 1.5).map { v -> Float in bass += 0.015 * (v - bass); return bass }

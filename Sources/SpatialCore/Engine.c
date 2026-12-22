@@ -2,7 +2,8 @@
 //  Engine.c
 //
 //  Runs the upmixer, renders its speakers with AUSpatialMixer and the tuning macOS uses for
-//  its own spatial audio, matches the loudness to the original and limits peaks.
+//  its own spatial audio, matches the loudness to the original, applies night mode and
+//  limits peaks.
 //
 
 #include "include/SpatialCore.h"
@@ -20,6 +21,7 @@ typedef _Atomic float afloat;
 struct ssa_engine {
     double fs;
     ssa_upmixer *up;
+    ssa_night *night;
     AudioUnit mixer;
     bool mixerReady, personalized, appleTuning;
     Float64 sampleTime;
@@ -31,7 +33,7 @@ struct ssa_engine {
     uint32_t dryPos;
 
     // control thread -> audio thread
-    afloat surround, warmth, headYaw, headPitch, headRoll;
+    afloat surround, warmth, quiet, headYaw, headPitch, headRoll;
     atomic_bool bypass, muted;
     _Atomic uint32_t outLeft, outRight;
 
@@ -154,6 +156,7 @@ ssa_engine *ssa_engine_create(double fs, ssa_output_type output, OSStatus *error
     if (!(e->up = ssa_upmixer_create(fs, e->appleTuning))) { s = kAudio_ParamError; goto fail; }
     e->latency += ssa_upmixer_latency(e->up);
     s = kAudio_MemFullError;
+    if (!(e->night = ssa_night_create(fs))) goto fail;
     e->dryRingL = calloc(e->latency, sizeof(float));
     e->dryRingR = calloc(e->latency, sizeof(float));
     if (!e->dryRingL || !e->dryRingR) goto fail;
@@ -179,6 +182,7 @@ void ssa_engine_destroy(ssa_engine *e) {
     if (e->mixerReady) AudioUnitUninitialize(e->mixer);
     if (e->mixer) AudioComponentInstanceDispose(e->mixer);
     ssa_upmixer_destroy(e->up);
+    ssa_night_destroy(e->night);
     for (int c = 0; c < SSA_BED_CHANNELS; c++) free(e->bed[c]);
     free(e->dryRingL);
     free(e->dryRingR);
@@ -191,6 +195,7 @@ void ssa_engine_set_params(ssa_engine *e, ssa_params p) {
     atomic_store_explicit(&e->surround, p.surround, memory_order_relaxed);
     atomic_store_explicit(&e->warmth, p.warmth, memory_order_relaxed);
 }
+void ssa_engine_set_night(ssa_engine *e, float quiet) { atomic_store_explicit(&e->quiet, quiet, memory_order_relaxed); }
 void ssa_engine_set_bypass(ssa_engine *e, bool v) { atomic_store(&e->bypass, v); }
 void ssa_engine_set_muted(ssa_engine *e, bool v) { atomic_store(&e->muted, v); }
 void ssa_engine_set_head(ssa_engine *e, float yaw, float pitch, float roll) {
@@ -376,6 +381,10 @@ static void process_chunk(ssa_engine *e, const float *inL, const float *inR, flo
     }
     const float matchFrom = e->match;
     update_level_match(e, n);
+    // After the measurement, which would otherwise take the added lows for loudness and undo
+    // them. The input is ahead of the rendered sound by the delay of the upmixer.
+    ssa_night_process(e->night, e->inL, e->inR, e->wetL, e->wetR, n,
+                      atomic_load_explicit(&e->quiet, memory_order_relaxed));
 
     const float mixTo = atomic_load_explicit(&e->bypass, memory_order_relaxed) ? 0 : 1;
     const float fadeTo = atomic_load_explicit(&e->muted, memory_order_relaxed) ? 0 : 1;

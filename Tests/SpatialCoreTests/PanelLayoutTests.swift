@@ -13,7 +13,7 @@ import Testing
 
     init() {
         _ = NSApplication.shared
-        let playing = Snapshot(status: .active, outputName: "AirPods Pro", personalized: true, headTracked: true, apps: Self.apps)
+        let playing = Snapshot(status: .active, outputName: "AirPods Pro", volume: 0.9, personalized: true, headTracked: true, apps: Self.apps)
         model = AppModel(showing: playing, levels: Array(repeating: 0.5, count: Int(SSA_BED_CHANNELS)), pose: HeadPose())
         let view = NSHostingView(rootView: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)))
         window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: view.fittingSize),
@@ -44,13 +44,13 @@ import Testing
         }
     }
 
-    private func draw() -> NSBitmapImageRep {
+    private func draw(as name: String? = nil) -> NSBitmapImageRep {
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: image)
         if let folder = ProcessInfo.processInfo.environment["PANEL_IMAGES"] {
-            let file = URL(fileURLWithPath: folder).appendingPathComponent("panel-\(Int(model.settings.immersion * 100)).png")
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("panel-\(name ?? "\(Int(model.settings.immersion * 100))").png")
             try? image.representation(using: .png, properties: [:])?.write(to: file)
         }
         return image
@@ -81,6 +81,31 @@ import Testing
             model.settings.warmth = value
             let box = changed(before, draw())
             #expect(!box.isNull && box.height < 24, "warmth \(value) changed \(box)")
+        }
+    }
+    @Test func nightModeMovesNothingButItsOwnRow() {
+        model.settings.immersion = 1
+        model.settings.warmth = 0.4
+        let before = draw(as: "night-off")
+        model.settings.nightMode = true
+        for volume in [0.9, 0.3, nil] {
+            model.show(volume: volume)
+            let box = changed(before, draw(as: "night-\(volume.map { "\(Int($0 * 100))" } ?? "unknown")"))
+            #expect(!box.isNull && box.height < 40, "volume \(String(describing: volume)) changed \(box)")
+        }
+        // Offscreen pictures keep drawing a system switch the way it started, so ask the switch
+        // itself, and take the picture from a new panel.
+        func switches(_ view: NSView) -> [NSSwitch] { ((view as? NSSwitch).map { [$0] } ?? []) + view.subviews.flatMap(switches) }
+        #expect(switches(host).map(\.state) == [.on, .on, .on], "app, night mode, head tracking")
+        if let folder = ProcessInfo.processInfo.environment["PANEL_IMAGES"] {
+            model.show(volume: 0.3)
+            let fresh = NSHostingView(rootView: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)))
+            window.contentView = fresh
+            fresh.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let image = fresh.bitmapImageRepForCachingDisplay(in: fresh.bounds)!
+            fresh.cacheDisplay(in: fresh.bounds, to: image)
+            try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/panel.png"))
         }
     }
 }

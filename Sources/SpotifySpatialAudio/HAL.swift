@@ -72,10 +72,11 @@ final class HALListener {
     private let queue: DispatchQueue
     private let block: AudioObjectPropertyListenerBlock
 
-    init(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, on queue: DispatchQueue, _ action: @escaping () -> Void) {
+    init(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+         on queue: DispatchQueue, _ action: @escaping () -> Void) {
         self.id = id
         self.queue = queue
-        address = HAL.address(selector)
+        address = HAL.address(selector, scope)
         block = { _, _ in action() }
         AudioObjectAddPropertyListenerBlock(id, &address, queue, block)
     }

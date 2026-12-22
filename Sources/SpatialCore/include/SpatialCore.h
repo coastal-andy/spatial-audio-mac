@@ -1,7 +1,7 @@
 //
 //  SpatialCore.h
 //
-//  Stereo in -> 5.1 upmix -> Apple AUSpatialMixer (binaural / speakers) -> stereo out.
+//  Stereo in -> 5.1 upmix -> Apple AUSpatialMixer (binaural / speakers) -> night mode -> stereo out.
 //
 //  Threading: *_process and ssa_engine_ioproc run on the audio thread. Every other
 //  function may be called from any one control thread; values cross over through atomics.
@@ -44,6 +44,26 @@ void ssa_upmixer_process(ssa_upmixer *_Nonnull u,
                          const float *_Nonnull left, const float *_Nonnull right,
                          float *_Nonnull const *_Nonnull bed, uint32_t frames, float surround);
 
+// MARK: - Night mode
+
+/// Makes music at low volume sound as full as at normal volume: more lows and slightly more
+/// highs, following the equal-loudness curves of ISO 226, and less distance between quiet and
+/// loud passages. Works on the finished stereo sound and adds no delay.
+typedef struct ssa_night ssa_night;
+
+/// Below this many dB under normal volume the correction stops growing.
+#define SSA_NIGHT_MOST 24.0f
+
+ssa_night *_Nullable ssa_night_create(double sampleRate);
+void ssa_night_destroy(ssa_night *_Nullable s);
+/// - Parameters:
+///   - earlyL, earlyR: the same music some 40 ms ahead, to see loud passages and peaks coming.
+///   - left, right: changed in place.
+///   - quiet: dB the volume is below normal. Changes glide. Once it is and stays 0, the sound
+///     passes through without a single changed bit.
+void ssa_night_process(ssa_night *_Nonnull s, const float *_Nonnull earlyL, const float *_Nonnull earlyR,
+                       float *_Nonnull left, float *_Nonnull right, uint32_t frames, float quiet);
+
 // MARK: - Engine
 
 typedef struct ssa_engine ssa_engine;
@@ -70,6 +90,8 @@ ssa_engine *_Nullable ssa_engine_create(double sampleRate, ssa_output_type outpu
 void ssa_engine_destroy(ssa_engine *_Nullable e);
 
 void ssa_engine_set_params(ssa_engine *_Nonnull e, ssa_params p);
+/// Night mode for a volume that is this many dB below normal. 0 switches it off.
+void ssa_engine_set_night(ssa_engine *_Nonnull e, float quiet);
 /// Fades between spatial and the untouched (time-aligned) stereo signal.
 void ssa_engine_set_bypass(ssa_engine *_Nonnull e, bool bypass);
 /// While muted the engine only listens: it writes silence but still updates the meters.

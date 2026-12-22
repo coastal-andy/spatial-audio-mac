@@ -124,7 +124,24 @@ struct ContentView: View {
             }
             LabeledSlider(name: "Immersion", value: $model.settings.immersion, range: 0...1.5)
             LabeledSlider(name: "Warmth", value: $model.settings.warmth, range: 0...1)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Night mode")
+                    Text(nightDetail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Toggle("Night mode", isOn: $model.settings.nightMode)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+            }
         }
+    }
+
+    private var nightDetail: String {
+        if !model.settings.nightMode || snapshot.status == .off { return "Full sound at low volume" }
+        if snapshot.volume == nil { return "Medium. This output hides its volume" }
+        return model.settings.quiet(at: snapshot.volume) > 0 ? "Making up for the low volume" : "Starts when you turn the volume down"
     }
 
     // MARK: Apps

@@ -26,6 +26,8 @@ struct Settings: Codable, Equatable {
     var immersion = 1.0
     /// 0...1, up to 6 dB more low end.
     var warmth = 0.0
+    /// Makes up for what the ear loses at low volume.
+    var nightMode = false
     var headTracking = true
     var output = OutputMode.automatic
     /// Apps the listener decided about: true for spatial, false for left alone.
@@ -39,12 +41,16 @@ struct Settings: Codable, Equatable {
         isOn = try c.decodeIfPresent(Bool.self, forKey: .isOn) ?? isOn
         immersion = try c.decodeIfPresent(Double.self, forKey: .immersion) ?? immersion
         warmth = try c.decodeIfPresent(Double.self, forKey: .warmth) ?? warmth
+        nightMode = try c.decodeIfPresent(Bool.self, forKey: .nightMode) ?? nightMode
         headTracking = try c.decodeIfPresent(Bool.self, forKey: .headTracking) ?? headTracking
         output = try c.decodeIfPresent(OutputMode.self, forKey: .output) ?? output
         apps = try c.decodeIfPresent([String: Bool].self, forKey: .apps) ?? apps
     }
 
     var params: ssa_params { ssa_params(surround: Float(immersion), warmth: 6 * Float(warmth)) }
+
+    /// How many dB below normal volume night mode has to make up for. 0 while it is off.
+    func quiet(at volume: Double?) -> Float { nightMode ? Float(NightMode.quiet(volume: volume)) : 0 }
 
     private static let key = "settings"
 

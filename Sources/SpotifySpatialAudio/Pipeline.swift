@@ -25,6 +25,8 @@ struct Snapshot: Equatable {
     var status = Status.off
     var outputName = ""
     var outputKind = OutputDevice.Kind.headphones
+    /// 0...1, or nil if the output has no volume control.
+    var volume: Double?
     var personalized = false
     var headTracked = false
     var headTrackingDenied = false
@@ -44,6 +46,7 @@ final class Pipeline {
     private var session: CaptureSession?
     private var listeners: [HALListener] = []
     private var sessionListeners: [HALListener] = []
+    private var volumeListener: HALListener?
     private var wakeObserver: NSObjectProtocol?
     private var timer: DispatchSourceTimer?
     private var pendingRebuild: DispatchWorkItem?
@@ -86,6 +89,7 @@ final class Pipeline {
             if new.isOn != old.isOn || new.output != old.output { return rebuild("settings") }
             if new.apps != old.apps { updateApps() }
             if let session { ssa_engine_set_params(session.engine, settings.params) }
+            updateNightMode()
             updateHeadTracking()
             publish(snapshot.status)
         }
@@ -112,6 +116,7 @@ final class Pipeline {
     func shutDown() {
         queue.sync {
             listeners = []
+            volumeListener = nil
             teardown()
         }
     }
@@ -121,6 +126,10 @@ final class Pipeline {
     private func checkOutput() {
         guard let session else { return scheduleRebuild("output appeared", after: 0.3) }
         if OutputDevice.current() != session.output { scheduleRebuild("output changed", after: 0.3) }
+    }
+
+    private func updateNightMode() {
+        if let session { ssa_engine_set_night(session.engine, settings.quiet(at: snapshot.volume)) }
     }
 
     /// Follows apps that start, quit, begin a call or get another rule.
@@ -196,6 +205,14 @@ final class Pipeline {
         let kind = settings.output.kind(for: output.kind)
         snapshot.outputName = output.name
         snapshot.outputKind = kind
+        // Listen first, so that no change is missed in between.
+        volumeListener = HALListener(output.id, OutputDevice.volumeProperty, kAudioObjectPropertyScopeOutput, on: queue) { [weak self] in
+            guard let self else { return }
+            snapshot.volume = output.volume
+            updateNightMode()
+            publish(snapshot.status)
+        }
+        snapshot.volume = output.volume
         if snapshot.status == .off { publish(.ready) } // the permission question can block the first start
         startTimer()
         guard !captured.isEmpty else { return }
@@ -203,6 +220,7 @@ final class Pipeline {
             let session = try CaptureSession(processes: captured, output: output, kind: kind, trusted: trusted)
             self.session = session
             ssa_engine_set_params(session.engine, settings.params)
+            updateNightMode()
             ssa_engine_set_bypass(session.engine, bypass)
             snapshot.personalized = ssa_engine_uses_personalized_hrtf(session.engine)
             if !ssa_engine_has_apple_tuning(session.engine) && kind == .headphones { log.notice("Apple's spatial tuning was not found") }
@@ -296,7 +314,7 @@ final class Pipeline {
         if audible && now.timeIntervalSince(lastLevelLog) > 10 {
             lastLevelLog = now
             let m = ssa_engine_read_meters(session.engine)
-            log.info("in \(m.inputPeak) out \(m.outputPeak) match \(m.levelMatch) calls \(m.renderCalls) errors \(m.renderErrors) limiter \(m.limiter) headroom \(m.headroom) yaw \(self.pose.yaw)")
+            log.info("in \(m.inputPeak) out \(m.outputPeak) match \(m.levelMatch) calls \(m.renderCalls) errors \(m.renderErrors) limiter \(m.limiter) headroom \(m.headroom) quiet \(self.settings.quiet(at: self.snapshot.volume)) yaw \(self.pose.yaw)")
         }
     }
 
