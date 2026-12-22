@@ -1,14 +1,14 @@
 <img align="right" width="200" src="icon.png"/>
 
 # Spatial Audio for Mac
-Plays the sound of any Mac app as spatial audio: Spotify, YouTube in the browser, videos, games. It creates a virtual 7.1.4 speaker setup around and above you, with head tracking on AirPods and Beats.
+Plays the sound of any Mac app as spatial audio: Spotify, YouTube in the browser, videos, games. With head tracking on AirPods and Beats, and your personalized spatial audio profile if you have one.
 
 There is no login, no browser extension and no virtual audio driver.
 
 <img width="320" src="docs/panel.png" alt="The menu bar panel with a map of the virtual speakers, presets and sliders"/>
 
 ## Is this Dolby Atmos?
-Not by itself. Apps like Spotify send stereo, and a real Atmos mix contains separate objects that a stereo stream does not have. For those apps this one splits the mix into voice, instruments and ambience, places them on the 7.1.4 speaker layout Atmos uses, and renders that with Apple's spatial mixer.
+Not by itself. Apps like Spotify send stereo, and a real Atmos mix contains separate objects that a stereo stream does not have. For those apps this one offers two ways to make the sound spatial. **Direct** and **Wide** play the stereo mix through Apple's spatial mixer with the tuning that macOS uses for its own spatial audio. The other presets split the mix into voice, instruments and ambience and place them on the 7.1.4 speaker layout Atmos uses.
 
 **Real Dolby Atmos** works on the Mac in Apple Music and Apple TV. macOS renders it for AirPods with head tracking, so this app leaves both alone. In Music, turn it on under Settings, Playback, Dolby Atmos.
 
@@ -36,9 +36,11 @@ Until the first permission is granted, everything simply plays as usual.
 Everything is in the menu bar panel.
 
 * **Hold to hear the original** compares with plain stereo at the same loudness
-* **Studio, Immersive, Cinema, Live** set the room and how much moves away from the front
-* **Immersion** and **Height** scale the surround and ceiling speakers
-* **Warmth** adds up to 6 dB of low end. At 0 % the tone is that of the original
+* **Direct** is the standard: two virtual speakers in Apple's own room, with almost no delay
+* **Wide** is made after the way macOS spatializes stereo: voices come from a centre speaker, and part of the ambience from behind your sides. Best for music
+* **Immersive, Cinema, Live** spread the music over twelve virtual speakers around and above you
+* **Immersion** scales the surround speakers, **Height** the ceiling speakers. They are greyed out where a preset has none
+* **Warmth** adds up to 6 dB of low end. At 0 % the tone is left as it is
 * **Apps** lists the apps that played something, with a switch for each
 * **Automatic, Headphones, Speakers** choose how to render. Change it if a Bluetooth speaker is treated as headphones
 * **Recenter** makes the direction you are facing the front. This also happens by itself after you face another way for a few seconds
@@ -59,10 +61,12 @@ If macOS's own *Spatialize Stereo* is on in Control Center, turn it off. Otherwi
 
 ## How it works
 1. A Core Audio process tap receives the output of the captured apps and silences the original while this app is reading it. If this app quits, the others are audible again.
-2. `Upmixer.c` compares left and right in each frequency band. Shared sound goes to the centre, hard-panned sound to the sides, and unrelated sound (reverb, pads, room) to the side, rear and ceiling speakers. Bass stays in front.
-3. `Engine.c` renders the 12 channels with `AUSpatialMixer`, using your personalized spatial audio profile if you have one, matches the loudness and the tonal balance to the original, and turns very loud songs down slightly, so peaks are not squashed.
+2. **Direct:** the stereo signal goes straight to `AUSpatialMixer`, set up with `aumx-3dem-appl-headphone-general-stereo.aupreset`. This file is part of macOS and is read at run time. It holds the speaker angles, the room and the tone of Apple's spatial audio. Its place is not documented, so without it the mixer runs with its plain settings.
+3. **Wide:** macOS upmixes stereo to 5.1 before it uses the same tuning file. `Upmixer.c` does this with its own code. Its proportions were measured on macOS 27 and are pinned by tests.
+4. **Other presets:** `Upmixer.c` compares left and right in each frequency band. Shared sound goes to the centre, hard-panned sound to the sides, and unrelated sound (reverb, pads, room) to the side, rear and ceiling speakers. Bass stays in front. `AUSpatialMixer` renders the 12 channels, and the tonal balance is matched to the original.
+5. `Engine.c` matches the loudness to the original in every preset, and turns very loud songs down slightly, so peaks are not squashed.
 
-The sound is delayed by about 45 ms. That is small for video, but can be felt in fast games. Switch those off on the Apps page.
+Direct adds about 3 ms of delay. The other presets add about 45 ms, which can be felt in fast games.
 
 ## Problems
 * **"Permission needed" although it is allowed:** remove the app from the list under Privacy & Security, Screen & System Audio Recording, then open it again.

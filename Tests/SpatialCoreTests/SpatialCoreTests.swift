@@ -193,7 +193,7 @@ private func render(_ l: [Float], _ r: [Float], _ params: ssa_params, fs: Double
         return ((0..<n).map { low[$0] + mid[$0] + a[$0] }, (0..<n).map { low[$0] + mid[$0] + b[$0] })
     }
 
-    @Test(arguments: Preset.allCases) func theToneStaysThatOfTheOriginal(preset: Preset) {
+    @Test(arguments: Preset.allCases.filter { $0.mode == SSA_MODE_BED }) func theToneStaysThatOfTheOriginal(preset: Preset) {
         let (l, r) = song(12)
         var settings = Settings()
         settings.preset = preset
@@ -281,6 +281,177 @@ private func render(_ l: [Float], _ r: [Float], _ params: ssa_params, fs: Double
         let load: Double = spent / Duration.seconds(10)
         print("CPU load: \(String(format: "%.2f", load * 100)) % of one core")
         #expect(load < 0.15)
+    }
+}
+
+// MARK: - Direct mode
+
+@Suite struct DirectModeTests {
+    private let direct: (OpaquePointer) -> Void = { ssa_engine_set_mode($0, SSA_MODE_DIRECT) }
+
+    @Test func almostNoDelay() {
+        let e = ssa_engine_create(48000, SSA_OUTPUT_HEADPHONES, nil)!
+        defer { ssa_engine_destroy(e) }
+        #expect(ssa_engine_latency(e) > 2048)
+        ssa_engine_set_mode(e, SSA_MODE_DIRECT)
+        #expect(Double(ssa_engine_latency(e)) / 48 < 6, "milliseconds")
+    }
+
+    @Test(arguments: [24000.0, 44100, 48000, 96000]) func loudnessMatchesTheOriginal(fs: Double) {
+        let n = Int(fs * 8), common = noise(n, seed: 50), a = noise(n, seed: 51), b = noise(n, seed: 52)
+        let l = zip(common, a).map { $0 + 0.5 * $1 }, r = zip(common, b).map { $0 + 0.5 * $1 }
+        let out = render(l, r, neutral, fs: fs, configure: direct), from = Int(fs * 6)
+        let change = db((rms(out.l[from...]) + rms(out.r[from...])) / (rms(l[from...]) + rms(r[from...])))
+        #expect(abs(change) < 1.5, "level changed by \(change) dB")
+        #expect(out.meters.renderErrors == 0)
+    }
+
+    @Test func originalIsAlignedInEveryMode() {
+        let l = noise(48000, seed: 53), r = noise(48000, seed: 54)
+        for mode in [SSA_MODE_BED, SSA_MODE_DIRECT, SSA_MODE_WIDE] {
+            let out = render(l, r, neutral) { ssa_engine_set_mode($0, mode); ssa_engine_set_bypass($0, true) }
+            let err = (10000..<48000).map { max(abs(out.l[$0] - l[$0 - out.latency]), abs(out.r[$0] - r[$0 - out.latency])) }.max()!
+            #expect(db(err) < -80, "mode \(mode.rawValue): error \(db(err)) dB")
+        }
+    }
+
+    @Test func turningTheHeadMovesTheSound() {
+        let v = noise(96000, seed: 55), tail = 48000..<96000
+        let out = render(v, v, neutral) { ssa_engine_set_mode($0, SSA_MODE_DIRECT); ssa_engine_set_head($0, 60, 0, 0) }
+        #expect(db(rms(out.l[tail]) / rms(out.r[tail])) > 3)
+    }
+
+    @Test func neverClipsOnAnyOutput() {
+        let l = noise(96000, seed: 56, gain: 3).map { max(-1, min(1, $0)) }
+        for output in [SSA_OUTPUT_HEADPHONES, SSA_OUTPUT_BUILTIN_SPEAKERS, SSA_OUTPUT_EXTERNAL_SPEAKERS] {
+            let out = render(l, l.reversed(), neutral, output: output, configure: direct)
+            #expect(out.l.allSatisfy { $0.isFinite && abs($0) <= 0.985 } && out.r.allSatisfy { $0.isFinite && abs($0) <= 0.985 })
+        }
+    }
+
+    /// Drives one engine block by block, as a device does.
+    private func play(_ e: OpaquePointer, _ x: [Float]) -> [Float] {
+        var out: [Float] = [], l = [Float](repeating: 0, count: 480), r = l
+        for start in stride(from: 0, to: x.count - 479, by: 480) {
+            x.withUnsafeBufferPointer { ssa_engine_process(e, $0.baseAddress! + start, $0.baseAddress! + start, &l, &r, 480) }
+            out += l
+        }
+        return out
+    }
+
+    @Test func switchingModesFadesAndKeepsPlaying() {
+        let e = ssa_engine_create(48000, SSA_OUTPUT_HEADPHONES, nil)!
+        defer { ssa_engine_destroy(e) }
+        ssa_engine_set_params(e, immersive)
+        // A sine has no steps of its own, so a click would stand out.
+        let sine = (0..<96000).map { 0.2 * sin(2 * Float.pi * 220 * Float($0) / 48000) }
+        var steps: Float = 0
+        for mode in [SSA_MODE_DIRECT, SSA_MODE_WIDE, SSA_MODE_BED, SSA_MODE_WIDE, SSA_MODE_DIRECT] {
+            ssa_engine_set_mode(e, mode)
+            let out = play(e, sine)
+            #expect(rms(out[48000...]) > 0.05, "silent after switching to mode \(mode.rawValue)")
+            steps = max(steps, zip(out[4800...], out[4801...]).map { abs($0 - $1) }.max()!)
+        }
+        #expect(steps < 0.03, "step of \(steps)")
+        #expect(ssa_engine_read_meters(e).renderErrors == 0)
+    }
+
+    @Test func aNewModeStartsAtTheRightLoudness() {
+        let e = ssa_engine_create(48000, SSA_OUTPUT_HEADPHONES, nil)!
+        defer { ssa_engine_destroy(e) }
+        var p = immersive
+        p.surround = 1
+        ssa_engine_set_params(e, p)
+        let x = noise(96000, seed: 57)
+        for mode in [SSA_MODE_BED, SSA_MODE_WIDE, SSA_MODE_DIRECT] {
+            ssa_engine_set_mode(e, mode)
+            // macOS loads the room in the background, which takes real time.
+            for _ in 0..<60 { _ = play(e, [Float](repeating: 0, count: 480)); usleep(10_000) }
+            let out = play(e, x)
+            // From 0.2 s, after the fade, to 0.6 s: long before the measurement has settled.
+            let early = db(rms(out[9600..<28800]) / rms(out[72000...]))
+            #expect(abs(early) < 1.2, "mode \(mode.rawValue) starts \(early) dB off")
+        }
+    }
+
+    @Test func applesRoomIsHeard() throws {
+        let e = ssa_engine_create(48000, SSA_OUTPUT_HEADPHONES, nil)!
+        defer { ssa_engine_destroy(e) }
+        try #require(ssa_engine_has_apple_tuning(e))
+        ssa_engine_set_params(e, neutral)
+        ssa_engine_set_mode(e, SSA_MODE_DIRECT)
+        // macOS loads the room in the background.
+        for _ in 0..<100 { _ = play(e, [Float](repeating: 0, count: 480)); usleep(10_000) }
+        var click = [Float](repeating: 0, count: 24000)
+        click[480] = 0.5
+        let out = play(e, click)
+        let start = out.firstIndex { abs($0) > 0.01 } ?? 0
+        let reflections = db(rms(out[(start + 480)..<(start + 3840)]) / rms(out[start..<(start + 240)]))
+        #expect((-60 ... -15).contains(reflections), "reflections at \(reflections) dB")
+        #expect(Double(start - 480) / 48 < 6)
+    }
+}
+
+// MARK: - Wide mode
+
+/// The expected values were measured on the stereo upmix of macOS 27.
+@Suite struct WideModeTests {
+    /// Shares of the input power above the crossover: left, right, centre, surrounds.
+    private func shares(_ l: [Float], _ r: [Float]) -> [Float] {
+        let u = ssa_upmixer_create(48000)!
+        defer { ssa_upmixer_destroy(u) }
+        ssa_upmixer_set_wide(u, true, 1)
+        let bed = (0..<Int(SSA_BED_CHANNELS)).map { _ in UnsafeMutablePointer<Float>.allocate(capacity: l.count) }
+        defer { bed.forEach { $0.deallocate() } }
+        var p = neutral
+        bed.map { $0 }.withUnsafeBufferPointer { ssa_upmixer_process(u, l, r, $0.baseAddress!, UInt32(l.count), &p) }
+        func power(_ x: UnsafeBufferPointer<Float>) -> Float { // second-order high-pass at 500 Hz
+            var a: Float = 0, b: Float = 0, sum: Float = 0
+            for (i, v) in x.enumerated() {
+                a += 0.0634 * (v - a)
+                b += 0.0634 * (v - a - b)
+                let y = v - a - b
+                if i > 48000 { sum += y * y }
+            }
+            return sum
+        }
+        let total = l.withUnsafeBufferPointer(power) + r.withUnsafeBufferPointer(power)
+        let out = bed.map { power(UnsafeBufferPointer(start: $0, count: l.count)) / total }
+        for c in 6..<12 { #expect(out[c] == 0) }
+        return [out[SSA_L], out[SSA_R], out[SSA_C], out[SSA_LS] + out[SSA_RS]]
+    }
+
+    @Test func soundsGoWhereMacOSPutsThem() {
+        let n = 48000 * 5, v = noise(n, seed: 60), a = noise(n, seed: 61), b = noise(n, seed: 62)
+        func mix(_ x: [Float], _ g: Float, _ y: [Float], _ h: Float) -> [Float] { zip(x, y).map { $0 * g + $1 * h } }
+        let cases: [(String, [Float], [Float], [Float])] = [
+            ("centred", v, v, [0, 0, 0.98, 0]),
+            ("half panned", v, v.map { $0 / 2 }, [0.52, 0.13, 0.22, 0]),
+            ("hard left", v, v.map { _ in 0 }, [1, 0, 0, 0]),
+            ("half ambience", mix(v, 0.707, a, 0.707), mix(v, 0.707, b, 0.707), [0.23, 0.23, 0.31, 0.14]),
+            ("ambience", a, b, [0.355, 0.355, 0.05, 0.24]),
+        ]
+        for (name, l, r, expected) in cases {
+            let got = shares(l, r)
+            for (g, e) in zip(got, expected) { #expect(abs(g - e) < 0.07, "\(name): \(got) instead of \(expected)") }
+        }
+    }
+
+    @Test func oppositePhaseIsKept() {
+        let v = noise(48000 * 4, seed: 63), got = shares(v, v.map { -$0 })
+        #expect(got[0] + got[1] > 0.9 && got[2] < 0.01)
+    }
+
+    @Test(arguments: [24000.0, 44100, 48000, 96000]) func loudnessMatchesTheOriginal(fs: Double) {
+        let n = Int(fs * 8), common = noise(n, seed: 64), a = noise(n, seed: 65), b = noise(n, seed: 66)
+        let l = zip(common, a).map { $0 + 0.5 * $1 }, r = zip(common, b).map { $0 + 0.5 * $1 }
+        var p = neutral
+        p.surround = 1
+        let out = render(l, r, p, fs: fs) { ssa_engine_set_mode($0, SSA_MODE_WIDE) }, from = Int(fs * 6)
+        let change = db((rms(out.l[from...]) + rms(out.r[from...])) / (rms(l[from...]) + rms(r[from...])))
+        #expect(abs(change) < 2.5, "level changed by \(change) dB")
+        #expect(out.meters.renderErrors == 0)
+        #expect(out.l.allSatisfy { $0.isFinite && abs($0) <= 0.985 })
     }
 }
 

@@ -13,6 +13,7 @@ let package = Package(
                 .linkedFramework("Accelerate"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreFoundation"),
             ]
         ),
         .executableTarget(name: "SpotifySpatialAudio", dependencies: ["SpatialCore"]),

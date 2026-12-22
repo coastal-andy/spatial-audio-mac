@@ -85,7 +85,7 @@ final class Pipeline {
             settings = new
             if new.isOn != old.isOn || new.output != old.output { return rebuild("settings") }
             if new.apps != old.apps { updateApps() }
-            if let session { ssa_engine_set_params(session.engine, new.params) }
+            if let session { configure(session) }
             updateHeadTracking()
             publish(snapshot.status)
         }
@@ -202,9 +202,10 @@ final class Pipeline {
         do {
             let session = try CaptureSession(processes: captured, output: output, kind: kind, trusted: trusted)
             self.session = session
-            ssa_engine_set_params(session.engine, settings.params)
+            configure(session)
             ssa_engine_set_bypass(session.engine, bypass)
             snapshot.personalized = ssa_engine_uses_personalized_hrtf(session.engine)
+            if !ssa_engine_has_apple_tuning(session.engine) && kind == .headphones { log.notice("Apple's spatial tuning was not found") }
             log.notice("session (\(reason, privacy: .public)): \(output.sampleRate) Hz, \(kind.rawValue, privacy: .public), personalized \(self.snapshot.personalized), trusted \(self.trusted), \(self.captured.count) processes")
             sessionListeners = [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyDeviceIsAlive].map {
                 HALListener(output.id, $0, on: queue) { [weak self] in self?.checkOutput() }
@@ -212,6 +213,11 @@ final class Pipeline {
         } catch {
             fail(error)
         }
+    }
+
+    private func configure(_ session: CaptureSession) {
+        ssa_engine_set_params(session.engine, settings.params)
+        ssa_engine_set_mode(session.engine, settings.preset.mode)
     }
 
     private func fail(_ error: Error) {

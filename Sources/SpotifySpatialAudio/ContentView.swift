@@ -21,7 +21,7 @@ struct ContentView: View {
             .overlay {
                 if showingApps { AppsPage(model: model) { showingApps = false } }
             }
-            .frame(width: 288, alignment: .leading)
+            .frame(width: 320, alignment: .leading)
             .padding(16)
             .task {
                 while !Task.isCancelled {
@@ -72,7 +72,7 @@ struct ContentView: View {
         switch snapshot.status {
         case .off: "Off"
         case .ready: "Ready. Play something in any app"
-        case .active: comparing ? "Playing the original" : "Playing in 7.1.4"
+        case .active: comparing ? "Playing the original" : model.settings.preset.mode == SSA_MODE_BED ? "Playing in 7.1.4" : "Playing as spatial audio"
         case .needsPermission: "Permission needed"
         case .failed: "Not working, trying again"
         }
@@ -121,7 +121,9 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             LabeledSlider(name: "Immersion", value: $model.settings.immersion, range: 0...1.5)
+                .disabled(model.settings.preset == .direct)
             LabeledSlider(name: "Height", value: $model.settings.height, range: 0...2)
+                .disabled(model.settings.preset.mode != SSA_MODE_BED)
             LabeledSlider(name: "Warmth", value: $model.settings.warmth, range: 0...1)
         }
     }
@@ -305,7 +307,8 @@ private struct PresetPicker: View {
                 let isSelected = preset == selection
                 Button { selection = preset } label: {
                     Text(preset.name)
-                        .font(.callout.weight(.medium))
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                         .foregroundStyle(isSelected ? Color.white : Color.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
@@ -327,6 +330,7 @@ private struct LabeledSlider: View {
     let name: String
     @Binding var value: Double
     let range: ClosedRange<Double>
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack {
@@ -337,6 +341,7 @@ private struct LabeledSlider: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
         }
+        .opacity(isEnabled ? 1 : 0.4)
     }
 }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1
+
+* **Direct**, the new standard preset. It plays the stereo mix through Apple's spatial mixer with the tuning file macOS uses for its own spatial audio. Before, the app ran the mixer without that tuning, so Apple's room and speaker angles were missing. The delay drops from about 45 ms to 3 ms.
+* **Wide**, for music. macOS does not play stereo on two virtual speakers only: it first upmixes it to 5.1. Wide does the same, with proportions measured on macOS 27, so the sound is less frontal than in Direct. It replaces Studio.
+* Switching presets fades for a moment instead of restarting the audio.
+* Settings from 3.0 are kept, except that the preset changes to Direct once.
+
 ## 3.0
 
 A rewrite. The app no longer depends on Safari, the Spotify API or a Spotify login, and works with every app on the Mac.

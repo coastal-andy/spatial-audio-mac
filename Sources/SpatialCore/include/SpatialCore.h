@@ -58,6 +58,13 @@ float ssa_tone_frequency(uint32_t band);
 /// Equalises the whole bed without shifting phase. Gains in dB, flat by default.
 void ssa_upmixer_set_tone(ssa_upmixer *_Nonnull u, const float *_Nonnull gains);
 
+/// Upmixes to 5.1 (the first six bed channels) the way macOS does before it renders stereo as
+/// spatial audio: centred sound to a real centre speaker, panned sound untouched in the front
+/// pair, part of the ambience to the surrounds. `surround` 1 gives the proportions of macOS.
+void ssa_upmixer_set_wide(ssa_upmixer *_Nonnull u, bool wide, float surround);
+/// Forgets all sound. Safe on the audio thread.
+void ssa_upmixer_reset(ssa_upmixer *_Nonnull u);
+
 // MARK: - Engine
 
 typedef struct ssa_engine ssa_engine;
@@ -84,6 +91,19 @@ ssa_engine *_Nullable ssa_engine_create(double sampleRate, ssa_output_type outpu
 void ssa_engine_destroy(ssa_engine *_Nullable e);
 
 void ssa_engine_set_params(ssa_engine *_Nonnull e, ssa_params p);
+typedef enum {
+    /// 7.1.4 upmix with the settings of ssa_params.
+    SSA_MODE_BED,
+    /// The plain stereo signal on two virtual speakers in Apple's room, with almost no delay.
+    SSA_MODE_DIRECT,
+    /// 5.1 upmix in Apple's room, the way macOS spatializes stereo.
+    SSA_MODE_WIDE,
+} ssa_mode;
+
+/// Switching fades briefly and needs no new engine.
+void ssa_engine_set_mode(ssa_engine *_Nonnull e, ssa_mode mode);
+/// True if the tuning that macOS uses for its own spatial audio could be loaded for direct and wide.
+bool ssa_engine_has_apple_tuning(const ssa_engine *_Nonnull e);
 /// Fades between spatial and the untouched (time-aligned) stereo signal.
 void ssa_engine_set_bypass(ssa_engine *_Nonnull e, bool bypass);
 /// While muted the engine only listens: it writes silence but still updates the meters.
@@ -101,6 +121,7 @@ bool ssa_engine_heard_signal(const ssa_engine *_Nonnull e);
 /// Seconds of digital silence captured since the last sound.
 double ssa_engine_silence(const ssa_engine *_Nonnull e);
 bool ssa_engine_uses_personalized_hrtf(const ssa_engine *_Nonnull e);
+/// Delay of the selected mode, in frames.
 uint32_t ssa_engine_latency(const ssa_engine *_Nonnull e);
 
 void ssa_engine_process(ssa_engine *_Nonnull e,

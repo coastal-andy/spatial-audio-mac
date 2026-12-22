@@ -53,6 +53,10 @@ struct ssa_upmixer {
     float covAlpha;
     decorrelator dec[8];              // sides, rears, front heights, rear heights
     room_reverb room;
+    bool wide;
+    float surround;
+    float *frontCut, *lfeGain;        // crossover of the wide mode
+    delay_line late[2];               // surrounds arrive after the front
 };
 
 static bool delay_init(delay_line *d, uint32_t len) {
@@ -115,6 +119,14 @@ static inline void room_tick(room_reverb *r, float l, float room_r, float *out) 
     }
 }
 
+// Linear interpolation in a table with rising x.
+static float lookup(const float (*t)[2], int n, float x) {
+    if (x <= t[0][0]) return t[0][1];
+    for (int i = 1; i < n; i++)
+        if (x < t[i][0]) return t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (x - t[i - 1][0]) / (t[i][0] - t[i - 1][0]);
+    return t[n - 1][1];
+}
+
 static float smoothstep(float lo, float hi, float x) {
     float t = (x - lo) / (hi - lo);
     t = t < 0 ? 0 : (t > 1 ? 1 : t);
@@ -144,7 +156,7 @@ ssa_upmixer *ssa_upmixer_create(double fs) {
     }
     float **half[] = { &u->XL.realp, &u->XL.imagp, &u->XR.realp, &u->XR.imagp, &u->Y.realp, &u->Y.imagp,
                        &u->pll, &u->prr, &u->plrRe, &u->plrIm, &u->bassGuard, &u->heightTilt,
-                       &u->lowEnd, &u->tone, &u->tonePos, &u->mL, &u->mR, &u->cen, &u->hardL, &u->hardR, &u->scratch };
+                       &u->frontCut, &u->lfeGain, &u->lowEnd, &u->tone, &u->tonePos, &u->mL, &u->mR, &u->cen, &u->hardL, &u->hardR, &u->scratch };
     for (size_t i = 0; i < sizeof half / sizeof *half; i++)
         ok &= (*half[i] = calloc(u->bins, sizeof(float))) != NULL;
 
@@ -163,6 +175,7 @@ ssa_upmixer *ssa_upmixer_create(double fs) {
     static const float roomMs[FDN] = { 23.1f, 24.7f, 31.3f, 33.7f, 27.9f, 29.3f, 37.1f, 41.9f };
     for (int i = 0; i < FDN; i++)
         ok &= delay_init(&u->room.line[i], (uint32_t)(roomMs[i] * fs / 1000));
+    for (int i = 0; i < 2; i++) ok &= delay_init(&u->late[i], (uint32_t)(4.96 * fs / 1000));
     if (!ok) { ssa_upmixer_destroy(u); return NULL; }
     room_set_decay(&u->room, fs, 0.4f);
     u->room.dampCoef = 1.0f - expf(-2.0f * (float)M_PI * 6000.0f / (float)fs);
@@ -178,6 +191,12 @@ ssa_upmixer *ssa_upmixer_create(double fs) {
         u->heightTilt[k] = 0.25f + 0.75f * smoothstep(400, 3500, f);
         // A filter here has no delay, so the LFE adds to the bass of the other speakers.
         // One that lags cancels it instead.
+        static const float cut[][2] = { { 30, -17.9f }, { 50, -11 }, { 70, -7.5f }, { 90, -5 }, { 110, -3.8f }, { 130, -2.9f },
+                                        { 160, -2 }, { 200, -1.4f }, { 300, -0.7f }, { 500, -0.3f }, { 900, 0 } };
+        static const float bass[][2] = { { 30, 1.8f }, { 50, 1.3f }, { 70, 0.8f }, { 90, 0.6f }, { 110, 0 }, { 160, -0.3f },
+                                         { 200, -0.6f }, { 500, -1 } };
+        u->frontCut[k] = powf(10, lookup(cut, 11, f) / 20);
+        u->lfeGain[k] = powf(10, lookup(bass, 8, f) / 20);
         u->lowEnd[k] = 1.0f - smoothstep(60, 160, f);
         u->tone[k] = 1.0f;
         float pos = 2.0f * log2f(fmaxf(f, 1.0f) / ssa_tone_frequency(0));
@@ -192,9 +211,10 @@ void ssa_upmixer_destroy(ssa_upmixer *u) {
     if (u->fft) vDSP_destroy_fftsetup(u->fft);
     float *all[] = { u->window, u->frame, u->inL, u->inR, u->XL.realp, u->XL.imagp, u->XR.realp, u->XR.imagp,
                      u->Y.realp, u->Y.imagp, u->pll, u->prr, u->plrRe, u->plrIm, u->bassGuard, u->heightTilt,
-                     u->lowEnd, u->tone, u->tonePos, u->mL, u->mR, u->cen, u->hardL, u->hardR, u->scratch };
+                     u->frontCut, u->lfeGain, u->lowEnd, u->tone, u->tonePos, u->mL, u->mR, u->cen, u->hardL, u->hardR, u->scratch };
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) free(all[i]);
     for (int b = 0; b < B_COUNT; b++) { free(u->ola[b]); free(u->ready[b]); }
+    for (int i = 0; i < 2; i++) free(u->late[i].buf);
     for (int i = 0; i < 8; i++) {
         free(u->dec[i].pre.buf);
         free(u->dec[i].ap[0].buf);
@@ -236,6 +256,74 @@ static void synthesise(ssa_upmixer *u, int band) {
     memset(ola + u->n - u->hop, 0, u->hop * sizeof(float));
 }
 
+void ssa_upmixer_set_wide(ssa_upmixer *u, bool wide, float surround) {
+    u->wide = wide;
+    u->surround = surround;
+}
+
+static void delay_clear(delay_line *d) { memset(d->buf, 0, d->len * sizeof(float)); }
+
+void ssa_upmixer_reset(ssa_upmixer *u) {
+    memset(u->inL, 0, u->n * sizeof(float));
+    memset(u->inR, 0, u->n * sizeof(float));
+    for (int b = 0; b < B_COUNT; b++) {
+        memset(u->ola[b], 0, u->n * sizeof(float));
+        memset(u->ready[b], 0, u->hop * sizeof(float));
+    }
+    for (int i = 0; i < 2; i++) delay_clear(&u->late[i]);
+    for (int i = 0; i < 8; i++) {
+        delay_clear(&u->dec[i].pre);
+        delay_clear(&u->dec[i].ap[0]);
+        delay_clear(&u->dec[i].ap[1]);
+        delay_clear(&u->room.line[i]);
+    }
+}
+
+// The proportions below were measured on the stereo upmix of macOS 27.
+static void transform_wide(ssa_upmixer *u) {
+    // By how far a sound is panned: 0 centre, 1 fully to one side.
+    static const float centre[][2] = { { 0, 0.99f }, { 0.105f, 0.939f }, { 0.22f, 0.86f }, { 0.342f, 0.766f }, { 0.47f, 0.671f },
+                                       { 0.6f, 0.492f }, { 0.724f, 0.35f }, { 0.835f, 0.246f }, { 0.923f, 0.126f }, { 0.98f, 0.045f }, { 1, 0 } };
+    static const float front[][2] = { { 0, 0.063f }, { 0.105f, 0.239f }, { 0.22f, 0.405f }, { 0.342f, 0.541f }, { 0.47f, 0.651f },
+                                      { 0.6f, 0.803f }, { 0.724f, 0.891f }, { 0.835f, 0.938f }, { 0.923f, 0.977f }, { 0.98f, 0.989f }, { 1, 1 } };
+    const uint32_t K = u->bins;
+    const float *lr = u->XL.realp, *li = u->XL.imagp, *rr = u->XR.realp, *ri = u->XR.imagp;
+    float *gFront = u->mL, *gCentre = u->cen, *gSurround = u->mR;
+    for (uint32_t k = 1; k < K; k++) {
+        const float pl = u->pll[k], pr = u->prr[k], re = u->plrRe[k], im = u->plrIm[k];
+        const float diff = pl - pr, d = sqrtf(diff * diff + 4 * (re * re + im * im)) + 1e-12f;
+        const float unrelated = fminf(1, fmaxf(0, pl + pr - d) / (pl + pr + 1e-12f));
+        const float panned = fminf(1, fabsf(diff) / d);
+        // Fitted, because averaging over a short time underestimates ambience.
+        const float related = fmaxf(0, 1 - unrelated / 1.065f);
+        const float g = re > 0 ? lookup(front, 11, panned) : 1; // opposite phase has no place in the middle
+        gCentre[k] = re > 0 ? sqrtf(related) * lookup(centre, 11, panned) : 0;
+        gFront[k] = sqrtf(g * g + (0.713f - g * g) * (1 - powf(related, 0.91f)));
+        gSurround[k] = 0.586f * u->surround * powf(fminf(1, unrelated / 0.835f), 0.61f);
+    }
+    gCentre[0] = gFront[0] = gSurround[0] = 0;
+
+    static const int bands[] = { B_L, B_R, B_C, B_LFE, B_AL, B_AR };
+    for (int i = 0; i < 6; i++) {
+        float *yr = u->Y.realp, *yi = u->Y.imagp;
+        for (uint32_t k = 0; k < K; k++) {
+            float gl = 0, gr = 0;
+            const float cut = u->frontCut[k];
+            switch (bands[i]) {
+                case B_L: gl = cut * gFront[k]; break;
+                case B_R: gr = cut * gFront[k]; break;
+                case B_C: gl = gr = cut * (float)M_SQRT1_2 * gCentre[k]; break;
+                case B_LFE: gl = gr = 0.5f * u->lfeGain[k]; break;
+                case B_AL: gl = cut * gSurround[k]; break;
+                case B_AR: gr = cut * gSurround[k]; break;
+            }
+            yr[k] = gl * lr[k] + gr * rr[k];
+            yi[k] = gl * li[k] + gr * ri[k];
+        }
+        synthesise(u, bands[i]);
+    }
+}
+
 static void transform(ssa_upmixer *u, const ssa_params *p) {
     const uint32_t K = u->bins;
     analyse(u, u->inL, &u->XL);
@@ -249,6 +337,7 @@ static void transform(ssa_upmixer *u, const ssa_params *p) {
         u->plrRe[k] += a * (lr[k] * rr[k] + li[k] * ri[k] - u->plrRe[k]);
         u->plrIm[k] += a * (li[k] * rr[k] - lr[k] * ri[k] - u->plrIm[k]);
 
+        if (u->wide) continue;
         const float pl = u->pll[k], pr = u->prr[k], re = u->plrRe[k], im = u->plrIm[k];
         const float diff = pl - pr;
         const float d = sqrtf(diff * diff + 4 * (re * re + im * im)) + eps;
@@ -266,6 +355,7 @@ static void transform(ssa_upmixer *u, const ssa_params *p) {
         u->hardL[k] = side > 0 ? guard * side * side : 0;
         u->hardR[k] = side < 0 ? guard * side * side : 0;
     }
+    if (u->wide) return transform_wide(u);
     // Bin 0 packs DC and Nyquist together. Keep both in front.
     u->mL[0] = u->mR[0] = u->cen[0] = u->hardL[0] = u->hardR[0] = 0;
 
@@ -320,7 +410,18 @@ void ssa_upmixer_process(ssa_upmixer *u, const float *left, const float *right,
         if (m > frames - done) m = frames - done;
         const uint32_t f = u->fill;
 
-        for (uint32_t i = 0; i < m; i++) {
+        if (u->wide) {
+            static const int front[] = { B_L, B_R, B_C, B_LFE };
+            for (int c = 0; c < 4; c++) memcpy(bed[c] + done, u->ready[front[c]] + f, m * sizeof(float));
+            for (int c = 0; c < 2; c++)
+                for (uint32_t i = 0; i < m; i++) {
+                    delay_line *d = &u->late[c];
+                    bed[SSA_LS + c][done + i] = d->buf[d->pos];
+                    d->buf[d->pos] = u->ready[B_AL + c][f + i];
+                    if (++d->pos == d->len) d->pos = 0;
+                }
+            for (int c = SSA_LRS; c < SSA_BED_CHANNELS; c++) memset(bed[c] + done, 0, m * sizeof(float));
+        } else for (uint32_t i = 0; i < m; i++) {
             const uint32_t o = done + i;
             const float aL = u->ready[B_AL][f + i], aR = u->ready[B_AR][f + i];
             const float hL = u->ready[B_HL][f + i], hR = u->ready[B_HR][f + i];

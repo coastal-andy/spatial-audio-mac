@@ -1,8 +1,11 @@
 //
 //  Engine.c
 //
-//  Runs the upmixer, feeds the 7.1.4 bed to AUSpatialMixer, matches loudness to the
-//  original and limits peaks.
+//  Three ways to render, one at a time:
+//    direct   stereo -> AUSpatialMixer with the tuning macOS uses for its own spatial audio
+//    wide     stereo -> 5.1 upmixer -> the same, which is how macOS spatializes stereo
+//    bed      stereo -> 7.1.4 upmixer -> AUSpatialMixer with plain settings
+//  All are matched in loudness to the original and limited.
 //
 
 #include "include/SpatialCore.h"
@@ -32,15 +35,26 @@ typedef struct {
     uint32_t frames;
 } tone_match;
 
+// One spatial mixer with everything that belongs to its sound.
+typedef struct {
+    AudioUnit unit;
+    bool ready, personalized;
+    uint32_t channels, latency;
+    float *const *source;             // what its input callback hands over
+    float eDry, eWet, match;          // loudness measurement
+    float heard;                      // seconds of sound measured so far
+} render_path;
+
 struct ssa_engine {
     double fs;
     ssa_upmixer *up;
-    AudioUnit mixer;
-    bool mixerReady, personalized;
+    render_path paths[3];             // by ssa_mode
+    bool appleTuning;
     Float64 sampleTime;
-    uint32_t latency;
 
     float *bed[SSA_BED_CHANNELS];
+    float *stereo[2];                 // input of direct and wide
+    float shelf[2];                   // warmth filter of direct and wide
     float wetL[CHUNK], wetR[CHUNK], dryL[CHUNK], dryR[CHUNK];
     float *dryRingL, *dryRingR;       // the original, delayed to line up with the spatial path
     uint32_t dryLen, dryPos;
@@ -50,6 +64,7 @@ struct ssa_engine {
     atomic_bool retune;
     afloat headYaw, headPitch, headRoll;
     atomic_bool bypass, muted;
+    _Atomic uint32_t wantMode;
     _Atomic uint32_t outLeft, outRight;
 
     // audio thread state
@@ -58,8 +73,9 @@ struct ssa_engine {
     float yaw, pitch, roll;
     float mix;                        // 1 spatial, 0 original
     float fade;                       // 0 while muted
+    uint32_t mode;                    // path in use
+    float swap;                       // 0 at the moment the path changes
     float hpDry[2], hpWet[2];
-    float eDry, eWet, match;
     tone_match tone;
     float headroom, headroomUsed;
     float limL[LOOKAHEAD], limR[LOOKAHEAD], limNeed[LOOKAHEAD], limGain, limSmooth[LOOKAHEAD], limSum;
@@ -105,9 +121,9 @@ static void tone_free(tone_match *t) {
 static OSStatus feed_bed(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
                          UInt32 bus, UInt32 frames, AudioBufferList *io) {
     (void)flags; (void)ts; (void)bus;
-    ssa_engine *e = ref;
-    for (UInt32 c = 0; c < io->mNumberBuffers && c < SSA_BED_CHANNELS; c++)
-        memcpy(io->mBuffers[c].mData, e->bed[c], frames * sizeof(float));
+    const render_path *p = ref;
+    for (UInt32 c = 0; c < io->mNumberBuffers && c < p->channels; c++)
+        memcpy(io->mBuffers[c].mData, p->source[c], frames * sizeof(float));
     return noErr;
 }
 
@@ -115,55 +131,82 @@ static OSStatus set_property(AudioUnit u, AudioUnitPropertyID id, AudioUnitScope
     return AudioUnitSetProperty(u, id, scope, 0, v, size);
 }
 
-static OSStatus make_mixer(ssa_engine *e, ssa_output_type output) {
+// macOS renders its own spatial audio with this same mixer plus a tuning file: the angles of
+// the virtual speakers, a measured room and tone shaping. The file is read from the system at
+// run time. Its place is not documented, so everything has to work without it.
+static bool load_apple_tuning(AudioUnit unit) {
+    CFURLRef url = CFURLCreateWithFileSystemPath(NULL,
+        CFSTR("/System/Library/Audio/Tunings/Generic/AU/aumx-3dem-appl-headphone-general-stereo.aupreset"),
+        kCFURLPOSIXPathStyle, false);
+    CFReadStreamRef stream = url ? CFReadStreamCreateWithFile(NULL, url) : NULL;
+    bool ok = false;
+    if (stream && CFReadStreamOpen(stream)) {
+        CFPropertyListRef preset = CFPropertyListCreateWithStream(NULL, stream, 0, kCFPropertyListImmutable, NULL, NULL);
+        if (preset) {
+            ok = CFGetTypeID(preset) == CFDictionaryGetTypeID()
+                && set_property(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, &preset, sizeof preset) == noErr;
+            CFRelease(preset);
+        }
+        CFReadStreamClose(stream);
+    }
+    if (stream) CFRelease(stream);
+    if (url) CFRelease(url);
+    return ok;
+}
+
+static OSStatus make_mixer(ssa_engine *e, render_path *p, ssa_output_type output, bool *tuned) {
     AudioComponentDescription d = { kAudioUnitType_Mixer, kAudioUnitSubType_SpatialMixer,
                                     kAudioUnitManufacturer_Apple, 0, 0 };
     AudioComponent comp = AudioComponentFindNext(NULL, &d);
     if (!comp) return kAudioUnitErr_FailedInitialization;
-    OSStatus s = AudioComponentInstanceNew(comp, &e->mixer);
+    OSStatus s = AudioComponentInstanceNew(comp, &p->unit);
     if (s) return s;
 
     AudioStreamBasicDescription f = {
         .mSampleRate = e->fs, .mFormatID = kAudioFormatLinearPCM,
         .mFormatFlags = kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
         .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
-        .mChannelsPerFrame = SSA_BED_CHANNELS, .mBitsPerChannel = 32,
+        .mChannelsPerFrame = p->channels, .mBitsPerChannel = 32,
     };
     const UInt32 one = 1, zero = 0, chunk = CHUNK;
     const UInt32 algorithm = kSpatializationAlgorithm_UseOutputType;
     const UInt32 mode = kSpatialMixerSourceMode_AmbienceBed;
     const UInt32 type = output;
     const UInt32 hrtf = kSpatialMixerPersonalizedHRTFMode_Auto;
-    AudioChannelLayout layout = { .mChannelLayoutTag = kAudioChannelLayoutTag_Atmos_7_1_4 };
-    AURenderCallbackStruct cb = { feed_bed, e };
+    AudioChannelLayout layout = { .mChannelLayoutTag = p->channels == 2 ? kAudioChannelLayoutTag_Stereo
+                                                     : p->channels == 6 ? kAudioChannelLayoutTag_MPEG_5_1_A
+                                                                        : kAudioChannelLayoutTag_Atmos_7_1_4 };
+    AURenderCallbackStruct cb = { feed_bed, p };
 
-#define SET(id, scope, v) if ((s = set_property(e->mixer, id, scope, &(v), sizeof(v)))) return s
+#define SET(id, scope, v) if ((s = set_property(p->unit, id, scope, &(v), sizeof(v)))) return s
     SET(kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, one);
     SET(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, f);
     SET(kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, layout);
     f.mChannelsPerFrame = 2;
     SET(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, f);
     SET(kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, chunk);
+    if (tuned) *tuned = output == SSA_OUTPUT_HEADPHONES && load_apple_tuning(p->unit);
     SET(kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input, algorithm);
     SET(kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input, mode);
     SET(kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global, type);
-    SET(kAudioUnitProperty_UsesInternalReverb, kAudioUnitScope_Global, zero);
+    if (!tuned || !*tuned) SET(kAudioUnitProperty_UsesInternalReverb, kAudioUnitScope_Global, zero);
     SET(kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, cb);
 #undef SET
     // Optional: silently falls back to the generic profile.
-    set_property(e->mixer, kAudioUnitProperty_SpatialMixerPersonalizedHRTFMode, kAudioUnitScope_Global, &hrtf, sizeof hrtf);
+    set_property(p->unit, kAudioUnitProperty_SpatialMixerPersonalizedHRTFMode, kAudioUnitScope_Global, &hrtf, sizeof hrtf);
 
-    if ((s = AudioUnitInitialize(e->mixer))) return s;
-    e->mixerReady = true;
+    if ((s = AudioUnitInitialize(p->unit))) return s;
+    p->ready = true;
+    p->match = 1;
 
     UInt32 used = 0, size = sizeof used;
-    if (!AudioUnitGetProperty(e->mixer, kAudioUnitProperty_SpatialMixerAnyInputIsUsingPersonalizedHRTF,
+    if (!AudioUnitGetProperty(p->unit, kAudioUnitProperty_SpatialMixerAnyInputIsUsingPersonalizedHRTF,
                               kAudioUnitScope_Global, 0, &used, &size))
-        e->personalized = used != 0;
+        p->personalized = used != 0;
     Float64 seconds = 0;
     size = sizeof seconds;
-    AudioUnitGetProperty(e->mixer, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &seconds, &size);
-    e->latency = ssa_upmixer_latency(e->up) + (uint32_t)lround(seconds * e->fs);
+    AudioUnitGetProperty(p->unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &seconds, &size);
+    p->latency = (uint32_t)lround(seconds * e->fs);
     return noErr;
 }
 
@@ -175,15 +218,29 @@ ssa_engine *ssa_engine_create(double fs, ssa_output_type output, OSStatus *error
     if (!(e->up = ssa_upmixer_create(fs))) { s = kAudio_ParamError; goto fail; }
     for (int c = 0; c < SSA_BED_CHANNELS; c++)
         if (!(e->bed[c] = calloc(CHUNK, sizeof(float)))) goto fail;
-    if ((s = make_mixer(e, output))) goto fail;
+    for (int c = 0; c < 2; c++)
+        if (!(e->stereo[c] = calloc(CHUNK, sizeof(float)))) goto fail;
+    // MPEG 5.1 A has the order of the first six bed channels.
+    e->paths[SSA_MODE_BED] = (render_path){ .channels = SSA_BED_CHANNELS, .source = e->bed };
+    e->paths[SSA_MODE_DIRECT] = (render_path){ .channels = 2, .source = e->stereo };
+    e->paths[SSA_MODE_WIDE] = (render_path){ .channels = 6, .source = e->bed };
+    bool tuned[2];
+    if ((s = make_mixer(e, &e->paths[SSA_MODE_BED], output, NULL))) goto fail;
+    if ((s = make_mixer(e, &e->paths[SSA_MODE_DIRECT], output, &tuned[0]))) goto fail;
+    if ((s = make_mixer(e, &e->paths[SSA_MODE_WIDE], output, &tuned[1]))) goto fail;
+    e->appleTuning = tuned[0] && tuned[1];
+    e->paths[SSA_MODE_BED].latency += ssa_upmixer_latency(e->up);
+    e->paths[SSA_MODE_WIDE].latency += ssa_upmixer_latency(e->up);
     s = kAudio_MemFullError;
-    e->dryLen = e->latency;
+    for (int i = 0; i < 3; i++)
+        if (e->paths[i].latency >= e->dryLen) e->dryLen = e->paths[i].latency + 1;
     e->dryRingL = calloc(e->dryLen, sizeof(float));
     e->dryRingR = calloc(e->dryLen, sizeof(float));
     if (!e->dryRingL || !e->dryRingR || !tone_init(&e->tone, fs)) goto fail;
 
     e->mix = 1;
-    e->match = e->limGain = e->headroom = e->headroomUsed = 1;
+    e->swap = 1;
+    e->limGain = e->headroom = e->headroomUsed = 1;
     for (int i = 0; i < LOOKAHEAD; i++) e->limNeed[i] = e->limSmooth[i] = 1;
     e->limSum = LOOKAHEAD;
     atomic_store(&e->outRight, 1);
@@ -200,10 +257,13 @@ fail:
 
 void ssa_engine_destroy(ssa_engine *e) {
     if (!e) return;
-    if (e->mixerReady) AudioUnitUninitialize(e->mixer);
-    if (e->mixer) AudioComponentInstanceDispose(e->mixer);
+    for (int i = 0; i < 3; i++) {
+        if (e->paths[i].ready) AudioUnitUninitialize(e->paths[i].unit);
+        if (e->paths[i].unit) AudioComponentInstanceDispose(e->paths[i].unit);
+    }
     ssa_upmixer_destroy(e->up);
     for (int c = 0; c < SSA_BED_CHANNELS; c++) free(e->bed[c]);
+    for (int c = 0; c < 2; c++) free(e->stereo[c]);
     free(e->dryRingL);
     free(e->dryRingR);
     tone_free(&e->tone);
@@ -228,8 +288,12 @@ void ssa_engine_set_output_channels(ssa_engine *e, uint32_t l, uint32_t r) {
     atomic_store(&e->outLeft, l);
     atomic_store(&e->outRight, r);
 }
-bool ssa_engine_uses_personalized_hrtf(const ssa_engine *e) { return e->personalized; }
-uint32_t ssa_engine_latency(const ssa_engine *e) { return e->latency + LOOKAHEAD - 1; }
+void ssa_engine_set_mode(ssa_engine *e, ssa_mode m) { atomic_store(&e->wantMode, (uint32_t)m); }
+bool ssa_engine_has_apple_tuning(const ssa_engine *e) { return e->appleTuning; }
+bool ssa_engine_uses_personalized_hrtf(const ssa_engine *e) { return e->paths[SSA_MODE_BED].personalized; }
+uint32_t ssa_engine_latency(const ssa_engine *e) {
+    return e->paths[atomic_load(&e->wantMode)].latency + LOOKAHEAD - 1;
+}
 
 ssa_meters ssa_engine_read_meters(ssa_engine *e) {
     ssa_meters m = {
@@ -268,7 +332,7 @@ static float approach_angle(float from, float to, float k) {
     return from;
 }
 
-static void update_controls(ssa_engine *e, uint32_t n) {
+static void update_controls(ssa_engine *e, AudioUnit mixer, uint32_t n) {
     float target[9], *cur[9] = { &e->cur.center, &e->cur.wide, &e->cur.surround, &e->cur.height,
                                  &e->cur.reflect, &e->cur.lfe, &e->cur.room, &e->cur.decay, &e->cur.warmth };
     const float k = e->primed ? 1.0f - expf(-(float)n / (0.08f * (float)e->fs)) : 1.0f;
@@ -284,14 +348,14 @@ static void update_controls(ssa_engine *e, uint32_t n) {
     e->yaw = approach_angle(e->yaw, atomic_load_explicit(&e->headYaw, memory_order_relaxed), h);
     e->pitch += h * (atomic_load_explicit(&e->headPitch, memory_order_relaxed) - e->pitch);
     e->roll = approach_angle(e->roll, atomic_load_explicit(&e->headRoll, memory_order_relaxed), h);
-    AudioUnitSetParameter(e->mixer, kSpatialMixerParam_HeadYaw, kAudioUnitScope_Global, 0, e->yaw, 0);
-    AudioUnitSetParameter(e->mixer, kSpatialMixerParam_HeadPitch, kAudioUnitScope_Global, 0, e->pitch, 0);
-    AudioUnitSetParameter(e->mixer, kSpatialMixerParam_HeadRoll, kAudioUnitScope_Global, 0, e->roll, 0);
+    AudioUnitSetParameter(mixer, kSpatialMixerParam_HeadYaw, kAudioUnitScope_Global, 0, e->yaw, 0);
+    AudioUnitSetParameter(mixer, kSpatialMixerParam_HeadPitch, kAudioUnitScope_Global, 0, e->pitch, 0);
+    AudioUnitSetParameter(mixer, kSpatialMixerParam_HeadRoll, kAudioUnitScope_Global, 0, e->roll, 0);
 }
 
 // Follows the loudness ratio between original and spatial signal, so switching between
 // them compares the sound and not the volume.
-static void update_level_match(ssa_engine *e, uint32_t n) {
+static void update_level_match(ssa_engine *e, render_path *p, uint32_t n) {
     const float hp = 1.0f - expf(-2.0f * (float)M_PI * 150.0f / (float)e->fs);
     float d = 0, w = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -302,13 +366,16 @@ static void update_level_match(ssa_engine *e, uint32_t n) {
         e->hpWet[1] += hp * (e->wetR[i] - e->hpWet[1]); x = e->wetR[i] - e->hpWet[1]; w += x * x;
     }
     if (d < 1e-7f * n) return; // hold through quiet passages
-    const float a = 1.0f - expf(-(float)n / (1.5f * (float)e->fs));
-    if (e->eDry == 0) { e->eDry = d; e->eWet = w; }
-    e->eDry += a * (d - e->eDry);
-    e->eWet += a * (w - e->eWet);
-    float g = sqrtf(e->eDry / (e->eWet + 1e-12f));
+    // Average over everything heard so far, up to 1.5 s, so that a new sound does not start
+    // too loud and settle only later.
+    const float seconds = (float)n / (float)e->fs;
+    p->heard += seconds;
+    const float a = fmaxf(1.0f - expf(-seconds / 1.5f), seconds / p->heard);
+    p->eDry += a * (d - p->eDry);
+    p->eWet += a * (w - p->eWet);
+    float g = sqrtf(p->eDry / (p->eWet + 1e-12f));
     g = fminf(2.5f, fmaxf(0.3f, g));
-    e->match += (1.0f - expf(-(float)n / (0.3f * (float)e->fs))) * (g - e->match);
+    p->match += (1.0f - expf(-seconds / fminf(0.3f, fmaxf(0.01f, 0.5f * p->heard)))) * (g - p->match);
 }
 
 static void tone_analyse(ssa_engine *e) {
@@ -423,18 +490,56 @@ static void update_headroom(ssa_engine *e, float limited, uint32_t n) {
     e->headroom = fminf(1.0f, fmaxf(0.5f, e->headroom));
 }
 
+// Input of direct and wide. Their warmth control is a low shelf in front of everything.
+static void feed_stereo(ssa_engine *e, const float *inL, const float *inR, uint32_t n) {
+    const float *in[2] = { inL, inR };
+    const float k = 1.0f - expf(-2.0f * (float)M_PI * 180.0f / (float)e->fs);
+    const float lift = powf(10.0f, e->cur.warmth / 20.0f) - 1.0f;
+    for (int c = 0; c < 2; c++)
+        for (uint32_t i = 0; i < n; i++) {
+            e->shelf[c] += k * (in[c][i] - e->shelf[c]);
+            e->stereo[c][i] = in[c][i] + lift * e->shelf[c];
+        }
+}
+
+static void change_mode(ssa_engine *e, uint32_t mode) {
+    e->mode = mode;
+    AudioUnitReset(e->paths[mode].unit, kAudioUnitScope_Global, 0);
+    ssa_upmixer_reset(e->up);
+    // The tone measurement must not mix two sounds.
+    for (int c = 0; c < 4; c++) memset(e->tone.history[c], 0, e->tone.n * sizeof(float));
+    e->tone.fill = 0;
+}
+
 static void process_chunk(ssa_engine *e, const float *inL, const float *inR, float *outL, float *outR, uint32_t n) {
     raise_peak(&e->inPeak, inL, n);
     raise_peak(&e->inPeak, inR, n);
-    update_controls(e, n);
-    ssa_upmixer_process(e->up, inL, inR, e->bed, n, &e->cur);
-    for (int c = 0; c < SSA_BED_CHANNELS; c++) raise_peak(&e->bedPeak[c], e->bed[c], n);
+    const uint32_t wantMode = atomic_load_explicit(&e->wantMode, memory_order_relaxed);
+    if (!e->primed) e->mode = wantMode;
+    if (wantMode != e->mode && e->swap == 0) change_mode(e, wantMode);
+    render_path *path = &e->paths[e->mode];
+
+    update_controls(e, path->unit, n);
+    if (e->mode == SSA_MODE_BED) {
+        ssa_upmixer_set_wide(e->up, false, 0);
+        ssa_upmixer_process(e->up, inL, inR, e->bed, n, &e->cur);
+    } else {
+        feed_stereo(e, inL, inR, n);
+        if (e->mode == SSA_MODE_WIDE) {
+            ssa_upmixer_set_wide(e->up, true, e->cur.surround);
+            ssa_upmixer_process(e->up, e->stereo[0], e->stereo[1], e->bed, n, &e->cur);
+        }
+    }
+    const bool direct = e->mode == SSA_MODE_DIRECT;
+    for (uint32_t c = 0; c < (direct ? 2 : SSA_BED_CHANNELS); c++)
+        raise_peak(&e->bedPeak[c], direct ? e->stereo[c] : e->bed[c], n);
 
     for (uint32_t i = 0; i < n; i++) {
-        e->dryL[i] = e->dryRingL[e->dryPos];
-        e->dryR[i] = e->dryRingR[e->dryPos];
         e->dryRingL[e->dryPos] = inL[i];
         e->dryRingR[e->dryPos] = inR[i];
+        const uint32_t from = (e->dryPos + e->dryLen - path->latency) % e->dryLen;
+        e->dryL[i] = e->dryRingL[from];
+        e->dryR[i] = e->dryRingR[from];
         if (++e->dryPos == e->dryLen) e->dryPos = 0;
     }
 
@@ -445,7 +550,7 @@ static void process_chunk(ssa_engine *e, const float *inL, const float *inR, flo
     AudioTimeStamp ts = { .mSampleTime = e->sampleTime, .mFlags = kAudioTimeStampSampleTimeValid };
     AudioUnitRenderActionFlags flags = 0;
     e->sampleTime += n;
-    if (AudioUnitRender(e->mixer, &flags, &ts, 0, n, &out.list) != noErr) {
+    if (AudioUnitRender(path->unit, &flags, &ts, 0, n, &out.list) != noErr) {
         atomic_fetch_add_explicit(&e->errors, 1, memory_order_relaxed);
         memcpy(e->wetL, e->dryL, n * sizeof(float));
         memcpy(e->wetR, e->dryR, n * sizeof(float));
@@ -454,19 +559,21 @@ static void process_chunk(ssa_engine *e, const float *inL, const float *inR, flo
         if (out.list.mBuffers[0].mData != e->wetL) memcpy(e->wetL, out.list.mBuffers[0].mData, n * sizeof(float));
         if (out.list.mBuffers[1].mData != e->wetR) memcpy(e->wetR, out.list.mBuffers[1].mData, n * sizeof(float));
     }
-    const float matchFrom = e->match;
-    update_level_match(e, n);
-    update_tone(e, n);
+    const float matchFrom = path->match;
+    update_level_match(e, path, n);
+    if (e->mode == SSA_MODE_BED) update_tone(e, n); // Apple's tuning has a tone of its own
 
     const float mixTo = atomic_load_explicit(&e->bypass, memory_order_relaxed) ? 0 : 1;
     const float fadeTo = atomic_load_explicit(&e->muted, memory_order_relaxed) ? 0 : 1;
+    const float swapTo = wantMode == e->mode ? 1 : 0;
     const float step = 1.0f / (0.03f * (float)e->fs);
     const float roomFrom = e->headroomUsed, roomTo = e->headroom;
     for (uint32_t i = 0; i < n; i++) {
         e->mix += fmaxf(-step, fminf(step, mixTo - e->mix));
         e->fade += fmaxf(-step, fminf(step, fadeTo - e->fade));
-        const float match = matchFrom + (e->match - matchFrom) * (float)i / n;
-        const float volume = e->fade * (roomFrom + (roomTo - roomFrom) * (float)i / n);
+        e->swap += fmaxf(-step, fminf(step, swapTo - e->swap));
+        const float match = matchFrom + (path->match - matchFrom) * (float)i / n;
+        const float volume = e->fade * e->swap * (roomFrom + (roomTo - roomFrom) * (float)i / n);
         const float wet = sinf(e->mix * (float)M_PI_2) * match * volume;
         const float dry = cosf(e->mix * (float)M_PI_2) * volume;
         outL[i] = wet * e->wetL[i] + (e->mix < 1 ? dry * e->dryL[i] : 0);
@@ -480,7 +587,7 @@ static void process_chunk(ssa_engine *e, const float *inL, const float *inR, flo
     atomic_store_explicit(&e->headroomOut, e->headroom, memory_order_relaxed);
     raise_peak(&e->outPeak, outL, n);
     raise_peak(&e->outPeak, outR, n);
-    atomic_store_explicit(&e->matchOut, e->match, memory_order_relaxed);
+    atomic_store_explicit(&e->matchOut, path->match, memory_order_relaxed);
 }
 
 void ssa_engine_process(ssa_engine *e, const float *inL, const float *inR, float *outL, float *outR, uint32_t frames) {

@@ -69,6 +69,7 @@ import Testing
     }
 
     @Test func aSliderMovesNothingButItsOwnRow() {
+        model.settings.preset = .immersive
         let before = draw()
         for value in [0.99, 0.5, 0.07, 1.5, 0] {
             model.settings.immersion = value
@@ -84,12 +85,15 @@ import Testing
     }
 
     @Test func choosingAPresetKeepsThePanelInPlace() {
+        model.settings.preset = .immersive
         let before = draw(), size = host.fittingSize
         for preset in Preset.allCases {
             model.settings.preset = preset
             let box = changed(before, draw())
             #expect(host.fittingSize == size)
-            #expect(box.isNull || (box.height < 60 && box.minX >= 15 && box.maxX <= size.width - 15), "\(preset) changed \(box)")
+            #expect(box.isNull || (box.minX >= 15 && box.maxX <= size.width - 15), "\(preset) changed \(box)")
+            // The status line at the top differs between the two kinds of presets.
+            if preset.mode == Preset.immersive.mode { #expect(box.isNull || box.height < 60, "\(preset) changed \(box)") }
         }
     }
 }

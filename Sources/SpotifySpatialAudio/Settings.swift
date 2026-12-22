@@ -6,24 +6,35 @@ import Foundation
 import SpatialCore
 
 enum Preset: String, Codable, CaseIterable, Identifiable {
-    case studio, immersive, cinema, live
+    case direct, wide, immersive, cinema, live
 
     var id: Self { self }
     var name: String { rawValue.capitalized }
 
     var summary: String {
         switch self {
-        case .studio: "Speakers in a treated room, close to the original mix"
+        case .direct: "Apple's own spatial tuning, with almost no delay"
+        case .wide: "The way macOS spatializes stereo, open to the sides"
         case .immersive: "Voice in front, instruments and ambience all around"
         case .cinema: "Wide, enveloping and with more low end"
         case .live: "A large hall with a long, airy tail"
         }
     }
 
+    var mode: ssa_mode {
+        switch self {
+        case .direct: SSA_MODE_DIRECT
+        case .wide: SSA_MODE_WIDE
+        case .immersive, .cinema, .live: SSA_MODE_BED
+        }
+    }
+
     fileprivate var params: ssa_params {
         switch self {
-        case .studio:
-            ssa_params(center: 0.35, wide: 0.20, surround: 0.6, height: 0.35, reflect: 0.08, lfe: 0, room: 0.08, decay: 0.25, warmth: 0)
+        case .direct: // the upmixer rests, so only the warmth matters
+            ssa_params(center: 0, wide: 0, surround: 0, height: 0, reflect: 0, lfe: 0, room: 0, decay: 0.4, warmth: 0)
+        case .wide: // only surround and warmth matter
+            ssa_params(center: 0, wide: 0, surround: 1, height: 0, reflect: 0, lfe: 0, room: 0, decay: 0.4, warmth: 0)
         case .immersive:
             ssa_params(center: 0.45, wide: 0.40, surround: 1.0, height: 0.90, reflect: 0.18, lfe: 0.25, room: 0.16, decay: 0.40, warmth: 0)
         case .cinema:
@@ -50,8 +61,10 @@ enum OutputMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct Settings: Codable, Equatable {
+    /// 2: direct became the standard preset, also for settings saved before it existed.
+    private var version = 2
     var isOn = true
-    var preset = Preset.immersive
+    var preset = Preset.direct
     /// 0...1.5, scales everything that is not the front stage.
     var immersion = 1.0
     /// 0...2, scales the ceiling speakers only.
@@ -69,7 +82,10 @@ struct Settings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isOn = try c.decodeIfPresent(Bool.self, forKey: .isOn) ?? isOn
-        preset = try c.decodeIfPresent(Preset.self, forKey: .preset) ?? preset
+        if try c.decodeIfPresent(Int.self, forKey: .version) ?? 1 >= 2 {
+            // A preset that no longer exists must not cost the other settings.
+            preset = (try c.decodeIfPresent(String.self, forKey: .preset)).flatMap(Preset.init) ?? preset
+        }
         immersion = try c.decodeIfPresent(Double.self, forKey: .immersion) ?? immersion
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? height
         warmth = try c.decodeIfPresent(Double.self, forKey: .warmth) ?? warmth

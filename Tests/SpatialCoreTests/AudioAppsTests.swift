@@ -38,8 +38,15 @@ import Testing
     @Test func settingsFromTheSpotifyVersionStillLoad() throws {
         let old = #"{"headTracking":true,"immersion":1.5,"preset":"cinema","height":0.5,"output":"speakers","isOn":false}"#
         let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
-        #expect(s.immersion == 1.5 && s.preset == .cinema && s.height == 0.5 && s.output == .speakers && !s.isOn)
+        #expect(s.preset == .direct, "direct is the standard since version 4")
+        #expect(s.immersion == 1.5 && s.height == 0.5 && s.output == .speakers && !s.isOn)
         #expect(s.apps.isEmpty)
+    }
+
+    @Test func aRemovedPresetKeepsTheOtherSettings() throws {
+        let old = #"{"version":2,"preset":"studio","immersion":0.6,"warmth":0.3,"isOn":true}"#
+        let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
+        #expect(s.preset == .direct && s.immersion == 0.6 && s.warmth == 0.3)
     }
 
     @Test @MainActor func switchingBackRemovesTheChoice() {
