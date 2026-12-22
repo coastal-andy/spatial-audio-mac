@@ -9,6 +9,7 @@ One sound instead of five presets: **Atrium**.
 * The presets Studio, Immersive, Cinema and Live, the 7.1.4 upmix, the synthetic reverb and the Height control are gone. By ear, none of them came close to the new sound. Commit `e325b23` still has them, together with a mode that has almost no delay.
 * The sound no longer starts too loud and settles later.
 * About 600 lines of code fewer.
+* Ready-made downloads for Apple silicon and Intel Macs, and a one-line installer.
 
 ## 3.0
 

@@ -4,6 +4,7 @@
 #   ./scripts/build.sh            build only
 #   ./scripts/build.sh install    build, replace the copy in /Applications and open it
 #
+# ARCHS: processors to build for, such as "arm64 x86_64". The default is this Mac's.
 # SIGN_IDENTITY: name of a code signing certificate. The default "-" signs for this Mac only,
 # and macOS then asks for the audio permission again after each build that changed the code.
 set -euo pipefail
@@ -19,11 +20,15 @@ app="$work/Spatial Audio.app"
 icon="Resources/AppIcon.png"
 identity="${SIGN_IDENTITY:--}"
 
-swift build -c release --product SpotifySpatialAudio
-bin="$(swift build -c release --show-bin-path)/SpotifySpatialAudio"
+bins=()
+for arch in ${ARCHS:-$(uname -m)}; do
+    swift build -c release --arch "$arch" --product SpotifySpatialAudio
+    bins+=("$(swift build -c release --arch "$arch" --show-bin-path)/SpotifySpatialAudio")
+done
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/SpatialAudio"
+/usr/bin/lipo -create "${bins[@]}" -output "$app/Contents/MacOS/SpatialAudio"
+/usr/bin/strip -Sx "$app/Contents/MacOS/SpatialAudio" 2>/dev/null # debug symbols contain folder names of this Mac
 cp Resources/Info.plist "$app/Contents/Info.plist"
 
 set="$work/AppIcon.iconset"
@@ -36,7 +41,7 @@ cp "$icon" "$set/icon_512x512.png"
 iconutil -c icns "$set" -o "$app/Contents/Resources/AppIcon.icns"
 
 xattr -cr "$app"
-codesign --force --sign "$identity" --identifier "$id" "$app"
+/usr/bin/codesign --force --sign "$identity" --identifier "$id" "$app"
 mkdir -p build
 rm -rf "$final"
 ditto --norsrc --noextattr "$app" "$final"

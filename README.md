@@ -20,26 +20,33 @@ It adds about 45 ms of delay. That is small for video, but can be felt in fast g
 ### Is this Dolby Atmos?
 No. Apps like Spotify send stereo, and a real Atmos mix contains separate objects that a stereo stream does not have. Real Dolby Atmos works on the Mac in Apple Music and Apple TV, and this app leaves both alone. In Music, turn it on under Settings, Playback, Dolby Atmos.
 
-## Requirements
-* macOS 14.4 or later
+## Install
+Open Terminal, paste this line and press Return:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/coastal-andy/spatial-audio-mac/main/install.sh | bash
+```
+
+It downloads the latest release, checks it, puts it in Applications and opens it. Run it again to update. You can [read the script](install.sh) first.
+
+**By hand:** download `SpatialAudio.zip` from the [latest release](https://github.com/coastal-andy/spatial-audio-mac/releases/latest), unzip it and move the app to Applications. The app is not notarized by Apple, so macOS blocks the first start. Go to System Settings, Privacy & Security, scroll down and click *Open Anyway*.
+
+**From source:** `./scripts/build.sh install` needs the Xcode Command Line Tools (`xcode-select --install`).
+
+### Requirements
+* macOS 14.4 or later. Apple silicon or Intel, the latter tested in emulation only
 * Made for headphones. It also plays on speakers, without Apple's room
 * Head tracking needs AirPods Pro, AirPods Max, AirPods (3rd generation or later) or Beats with motion sensors
 
-## Install
-Needs the Xcode Command Line Tools (`xcode-select --install`).
-
-```bash
-./scripts/build.sh install
-```
-
-This builds the app, puts it in Applications and opens it. Run it again to update. macOS asks for two permissions:
+### Permissions
+macOS asks for two permissions:
 
 | Permission | Used for |
 | --- | --- |
 | System Audio Recording | Receiving the sound of other apps. Nothing is recorded or sent anywhere |
 | Motion & Fitness | Head tracking. Optional |
 
-Until the first permission is granted, everything simply plays as usual.
+Until the first permission is granted, everything simply plays as usual. macOS asks again after each update.
 
 ## Use
 Everything is in the menu bar panel.
@@ -77,7 +84,7 @@ If macOS's own *Spatialize Stereo* is on for an app, turn it off or switch the a
 * **Anything else:** `log stream --level info --predicate 'subsystem == "io.github.spotifyspatialaudio"'` shows what the app is doing.
 
 ## Development
-`./scripts/test.sh` runs the tests.
+`./scripts/test.sh` runs the tests. `./scripts/release.sh` tests, builds for both processors and publishes the version in `Resources/Info.plist`.
 
 | Folder | Contents |
 | --- | --- |
