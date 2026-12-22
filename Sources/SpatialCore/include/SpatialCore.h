@@ -1,7 +1,7 @@
 //
 //  SpatialCore.h
 //
-//  Stereo in -> 7.1.4 upmix -> Apple AUSpatialMixer (binaural / speaker) -> stereo out.
+//  Stereo in -> 5.1 upmix -> Apple AUSpatialMixer (binaural / speakers) -> stereo out.
 //
 //  Threading: *_process and ssa_engine_ioproc run on the audio thread. Every other
 //  function may be called from any one control thread; values cross over through atomics.
@@ -19,51 +19,30 @@
 extern "C" {
 #endif
 
-/// Channel order of kAudioChannelLayoutTag_Atmos_7_1_4.
-enum {
-    SSA_L, SSA_R, SSA_C, SSA_LFE,
-    SSA_LS, SSA_RS, SSA_LRS, SSA_RRS,
-    SSA_LTF, SSA_RTF, SSA_LTR, SSA_RTR,
-    SSA_BED_CHANNELS
-};
+/// Channel order of kAudioChannelLayoutTag_MPEG_5_1_A.
+enum { SSA_L, SSA_R, SSA_C, SSA_LFE, SSA_LS, SSA_RS, SSA_BED_CHANNELS };
 
 typedef struct {
-    float center;    ///< 0...1  share of the phantom centre moved to the centre speaker
-    float wide;      ///< 0...1  share of hard-panned sound moved to the side speakers
-    float surround;  ///< 0...2  ambience level in side and rear speakers
-    float height;    ///< 0...2  ambience level in the four ceiling speakers
-    float reflect;   ///< 0...1  direct sound added as delayed wall/ceiling reflections
-    float lfe;       ///< 0...2  low end sent to the LFE channel
-    float room;      ///< 0...1  room reverb level, played by the side, rear and ceiling speakers
-    float decay;     ///< seconds until the reverb has fallen by 60 dB
-    float warmth;    ///< dB added to the lows, fading out towards 700 Hz. 0 keeps the original tone
+    float surround;  ///< level of the ambience behind the listener. 1 is what macOS uses
+    float warmth;    ///< dB added to the lows, 0 leaves the tone as it is
 } ssa_params;
 
 // MARK: - Upmixer
 
+/// Spreads stereo over 5.1 the way macOS does before it renders stereo as spatial audio:
+/// centred sound goes to a real centre speaker, panned sound stays in the front pair, and
+/// part of the ambience moves to the surrounds.
 typedef struct ssa_upmixer ssa_upmixer;
 
-ssa_upmixer *_Nullable ssa_upmixer_create(double sampleRate);
+/// - Parameter crossover: move the lows of the front speakers to the LFE channel. Only right
+///   if the renderer plays that channel at full level.
+ssa_upmixer *_Nullable ssa_upmixer_create(double sampleRate, bool crossover);
 void ssa_upmixer_destroy(ssa_upmixer *_Nullable u);
-/// Fixed delay, in frames, between input and every bed channel.
+/// Fixed delay, in frames, between input and the front channels.
 uint32_t ssa_upmixer_latency(const ssa_upmixer *_Nonnull u);
 void ssa_upmixer_process(ssa_upmixer *_Nonnull u,
                          const float *_Nonnull left, const float *_Nonnull right,
-                         float *_Nonnull const *_Nonnull bed,
-                         uint32_t frames, const ssa_params *_Nonnull p);
-
-enum { SSA_TONE_BANDS = 19 };
-/// Centre frequency of a tone band: half-octave steps from 31 Hz to 16 kHz.
-float ssa_tone_frequency(uint32_t band);
-/// Equalises the whole bed without shifting phase. Gains in dB, flat by default.
-void ssa_upmixer_set_tone(ssa_upmixer *_Nonnull u, const float *_Nonnull gains);
-
-/// Upmixes to 5.1 (the first six bed channels) the way macOS does before it renders stereo as
-/// spatial audio: centred sound to a real centre speaker, panned sound untouched in the front
-/// pair, part of the ambience to the surrounds. `surround` 1 gives the proportions of macOS.
-void ssa_upmixer_set_wide(ssa_upmixer *_Nonnull u, bool wide, float surround);
-/// Forgets all sound. Safe on the audio thread.
-void ssa_upmixer_reset(ssa_upmixer *_Nonnull u);
+                         float *_Nonnull const *_Nonnull bed, uint32_t frames, float surround);
 
 // MARK: - Engine
 
@@ -91,19 +70,6 @@ ssa_engine *_Nullable ssa_engine_create(double sampleRate, ssa_output_type outpu
 void ssa_engine_destroy(ssa_engine *_Nullable e);
 
 void ssa_engine_set_params(ssa_engine *_Nonnull e, ssa_params p);
-typedef enum {
-    /// 7.1.4 upmix with the settings of ssa_params.
-    SSA_MODE_BED,
-    /// The plain stereo signal on two virtual speakers in Apple's room, with almost no delay.
-    SSA_MODE_DIRECT,
-    /// 5.1 upmix in Apple's room, the way macOS spatializes stereo.
-    SSA_MODE_WIDE,
-} ssa_mode;
-
-/// Switching fades briefly and needs no new engine.
-void ssa_engine_set_mode(ssa_engine *_Nonnull e, ssa_mode mode);
-/// True if the tuning that macOS uses for its own spatial audio could be loaded for direct and wide.
-bool ssa_engine_has_apple_tuning(const ssa_engine *_Nonnull e);
 /// Fades between spatial and the untouched (time-aligned) stereo signal.
 void ssa_engine_set_bypass(ssa_engine *_Nonnull e, bool bypass);
 /// While muted the engine only listens: it writes silence but still updates the meters.
@@ -120,8 +86,9 @@ uint64_t ssa_engine_render_calls(const ssa_engine *_Nonnull e);
 bool ssa_engine_heard_signal(const ssa_engine *_Nonnull e);
 /// Seconds of digital silence captured since the last sound.
 double ssa_engine_silence(const ssa_engine *_Nonnull e);
+/// True if the tuning that macOS uses for its own spatial audio is in use.
+bool ssa_engine_has_apple_tuning(const ssa_engine *_Nonnull e);
 bool ssa_engine_uses_personalized_hrtf(const ssa_engine *_Nonnull e);
-/// Delay of the selected mode, in frames.
 uint32_t ssa_engine_latency(const ssa_engine *_Nonnull e);
 
 void ssa_engine_process(ssa_engine *_Nonnull e,

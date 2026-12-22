@@ -1,4 +1,5 @@
 import AppKit
+import SpatialCore
 import SwiftUI
 import Testing
 
@@ -13,7 +14,7 @@ import Testing
     init() {
         _ = NSApplication.shared
         let playing = Snapshot(status: .active, outputName: "AirPods Pro", personalized: true, headTracked: true, apps: Self.apps)
-        model = AppModel(showing: playing, levels: Array(repeating: 0.5, count: 12), pose: HeadPose())
+        model = AppModel(showing: playing, levels: Array(repeating: 0.5, count: Int(SSA_BED_CHANNELS)), pose: HeadPose())
         let view = NSHostingView(rootView: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)))
         window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: view.fittingSize),
                           styleMask: .borderless, backing: .buffered, defer: false)
@@ -49,7 +50,7 @@ import Testing
         let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: image)
         if let folder = ProcessInfo.processInfo.environment["PANEL_IMAGES"] {
-            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(model.settings.preset)-\(Int(model.settings.immersion * 100)).png")
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("panel-\(Int(model.settings.immersion * 100)).png")
             try? image.representation(using: .png, properties: [:])?.write(to: file)
         }
         return image
@@ -69,7 +70,6 @@ import Testing
     }
 
     @Test func aSliderMovesNothingButItsOwnRow() {
-        model.settings.preset = .immersive
         let before = draw()
         for value in [0.99, 0.5, 0.07, 1.5, 0] {
             model.settings.immersion = value
@@ -77,23 +77,10 @@ import Testing
             #expect(!box.isNull && box.height < 24, "immersion \(value) changed \(box)")
         }
         model.settings.immersion = 1
-        for value in [0.99, 2, 0] {
-            model.settings.height = value
+        for value in [0.99, 0.4] {
+            model.settings.warmth = value
             let box = changed(before, draw())
-            #expect(!box.isNull && box.height < 24, "height \(value) changed \(box)")
-        }
-    }
-
-    @Test func choosingAPresetKeepsThePanelInPlace() {
-        model.settings.preset = .immersive
-        let before = draw(), size = host.fittingSize
-        for preset in Preset.allCases {
-            model.settings.preset = preset
-            let box = changed(before, draw())
-            #expect(host.fittingSize == size)
-            #expect(box.isNull || (box.minX >= 15 && box.maxX <= size.width - 15), "\(preset) changed \(box)")
-            // The status line at the top differs between the two kinds of presets.
-            if preset.mode == Preset.immersive.mode { #expect(box.isNull || box.height < 60, "\(preset) changed \(box)") }
+            #expect(!box.isNull && box.height < 24, "warmth \(value) changed \(box)")
         }
     }
 }

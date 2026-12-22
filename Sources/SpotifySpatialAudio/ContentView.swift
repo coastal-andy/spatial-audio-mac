@@ -21,7 +21,7 @@ struct ContentView: View {
             .overlay {
                 if showingApps { AppsPage(model: model) { showingApps = false } }
             }
-            .frame(width: 320, alignment: .leading)
+            .frame(width: 288, alignment: .leading)
             .padding(16)
             .task {
                 while !Task.isCancelled {
@@ -40,7 +40,7 @@ struct ContentView: View {
             header
             notice
             SpeakerMap(meters: model.meters, dimmed: snapshot.status != .active || comparing)
-                .frame(height: 188)
+                .frame(height: 180)
             compareButton
             Divider()
             sound
@@ -72,7 +72,7 @@ struct ContentView: View {
         switch snapshot.status {
         case .off: "Off"
         case .ready: "Ready. Play something in any app"
-        case .active: comparing ? "Playing the original" : model.settings.preset.mode == SSA_MODE_BED ? "Playing in 7.1.4" : "Playing as spatial audio"
+        case .active: comparing ? "Playing the original" : "Playing in Atrium"
         case .needsPermission: "Permission needed"
         case .failed: "Not working, trying again"
         }
@@ -116,14 +116,13 @@ struct ContentView: View {
 
     private var sound: some View {
         VStack(alignment: .leading, spacing: 10) {
-            PresetPicker(selection: $model.settings.preset)
-            Text(model.settings.preset.summary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Atrium")
+                Text("An open room around you, made the way macOS does it")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             LabeledSlider(name: "Immersion", value: $model.settings.immersion, range: 0...1.5)
-                .disabled(model.settings.preset == .direct)
-            LabeledSlider(name: "Height", value: $model.settings.height, range: 0...2)
-                .disabled(model.settings.preset.mode != SSA_MODE_BED)
             LabeledSlider(name: "Warmth", value: $model.settings.warmth, range: 0...1)
         }
     }
@@ -296,41 +295,10 @@ private struct Notice: View {
     }
 }
 
-/// The system's segmented picker asks for more width each time the panel updates, which pushes
-/// everything else sideways. These segments always share the width they are given.
-private struct PresetPicker: View {
-    @Binding var selection: Preset
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Preset.allCases) { preset in
-                let isSelected = preset == selection
-                Button { selection = preset } label: {
-                    Text(preset.name)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(isSelected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preset")
-    }
-}
-
 private struct LabeledSlider: View {
     let name: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack {
@@ -341,42 +309,32 @@ private struct LabeledSlider: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
         }
-        .opacity(isEnabled ? 1 : 0.4)
     }
 }
 
-/// The virtual room from above: seven speakers around the listener, four on the ceiling.
+/// The virtual room from above: five speakers around the listener.
 private struct SpeakerMap: View {
     @ObservedObject var meters: MeterModel
     let dimmed: Bool
 
-    /// Channel, degrees clockwise from the front, share of the full radius.
-    private static let speakers: [(channel: Int, angle: Double, distance: Double)] = [
-        (SSA_L, -30, 1), (SSA_R, 30, 1), (SSA_C, 0, 1), (SSA_LS, -90, 1), (SSA_RS, 90, 1),
-        (SSA_LRS, -140, 1), (SSA_RRS, 140, 1),
-        (SSA_LTF, -45, 0.52), (SSA_RTF, 45, 0.52), (SSA_LTR, -135, 0.52), (SSA_RTR, 135, 0.52),
-    ].map { (Int($0.0), $0.1, $0.2) }
+    /// Degrees clockwise from the front, as in the tuning of macOS.
+    private static let speakers: [(channel: Int, angle: Double)] =
+        [(SSA_L, -49), (SSA_C, 0), (SSA_R, 49), (SSA_LS, -130), (SSA_RS, 130)].map { (Int($0.0), $0.1) }
 
     var body: some View {
         Canvas { context, size in
             let middle = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width, size.height) / 2 - 19
-            for share in [1, 0.52] {
-                let r = radius * share
-                context.stroke(Path(ellipseIn: CGRect(x: middle.x - r, y: middle.y - r, width: 2 * r, height: 2 * r)),
-                               with: .color(.primary.opacity(0.12)), style: StrokeStyle(lineWidth: 1, dash: share < 1 ? [3, 3] : []))
+            let radius = min(size.width, size.height) / 2 - 22
+            func circle(_ centre: CGPoint, _ r: Double) -> Path {
+                Path(ellipseIn: CGRect(x: centre.x - r, y: centre.y - r, width: 2 * r, height: 2 * r))
             }
-            for s in Self.speakers {
-                let a = s.angle * .pi / 180, r = radius * s.distance
-                let p = CGPoint(x: middle.x + r * sin(a), y: middle.y - r * cos(a))
-                let level = Double(meters.levels[s.channel])
-                let glow = 5 + 13 * level
-                context.fill(Path(ellipseIn: CGRect(x: p.x - glow, y: p.y - glow, width: 2 * glow, height: 2 * glow)),
-                             with: .color(.accentColor.opacity(0.28 * level)))
-                let dot = s.distance == 1 ? 5.0 : 4.0
-                let shape = Path(ellipseIn: CGRect(x: p.x - dot, y: p.y - dot, width: 2 * dot, height: 2 * dot))
-                context.fill(shape, with: .color(.primary.opacity(0.18)))
-                context.fill(shape, with: .color(.accentColor.opacity(min(1, level * 1.3))))
+            context.stroke(circle(middle, radius), with: .color(.primary.opacity(0.12)))
+            for speaker in Self.speakers {
+                let a = speaker.angle * .pi / 180, level = Double(meters.levels[speaker.channel])
+                let p = CGPoint(x: middle.x + radius * sin(a), y: middle.y - radius * cos(a))
+                context.fill(circle(p, 6 + 16 * level), with: .color(.accentColor.opacity(0.28 * level)))
+                context.fill(circle(p, 6), with: .color(.primary.opacity(0.18)))
+                context.fill(circle(p, 6), with: .color(.accentColor.opacity(min(1, level * 1.3))))
             }
             var head = context
             head.translateBy(x: middle.x, y: middle.y)
@@ -385,8 +343,7 @@ private struct SpeakerMap: View {
             nose.move(to: CGPoint(x: -6, y: -9))
             nose.addLine(to: CGPoint(x: 0, y: -19))
             nose.addLine(to: CGPoint(x: 6, y: -9))
-            let shape = Path(ellipseIn: CGRect(x: -12, y: -12, width: 24, height: 24)).union(nose)
-            head.fill(shape, with: .color(.primary.opacity(0.75)))
+            head.fill(circle(.zero, 12).union(nose), with: .color(.primary.opacity(0.75)))
         }
         .opacity(dimmed ? 0.45 : 1)
         .accessibilityHidden(true)

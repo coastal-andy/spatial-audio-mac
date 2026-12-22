@@ -53,22 +53,11 @@ import Testing
         defer { defaults.removePersistentDomain(forName: name) }
         #expect(Settings.load(from: defaults) == Settings())
         var s = Settings()
-        s.preset = .cinema
         s.immersion = 0.7
         s.warmth = 0.4
         s.output = .speakers
         s.save(to: defaults)
         #expect(Settings.load(from: defaults) == s)
-    }
-
-    @Test func immersionZeroKeepsOnlyTheFrontStage() {
-        for preset in Preset.allCases {
-            var s = Settings()
-            s.preset = preset
-            s.immersion = 0
-            let p = s.params
-            #expect(p.wide == 0 && p.surround == 0 && p.height == 0 && p.reflect == 0 && p.room == 0)
-        }
     }
 
     @Test func outputKindIsDetected() {

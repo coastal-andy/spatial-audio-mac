@@ -1,11 +1,14 @@
 # Changelog
 
-## 3.1
+## 4.0
 
-* **Direct**, the new standard preset. It plays the stereo mix through Apple's spatial mixer with the tuning file macOS uses for its own spatial audio. Before, the app ran the mixer without that tuning, so Apple's room and speaker angles were missing. The delay drops from about 45 ms to 3 ms.
-* **Wide**, for music. macOS does not play stereo on two virtual speakers only: it first upmixes it to 5.1. Wide does the same, with proportions measured on macOS 27, so the sound is less frontal than in Direct. It replaces Studio.
-* Switching presets fades for a moment instead of restarting the audio.
-* Settings from 3.0 are kept, except that the preset changes to Direct once.
+One sound instead of five presets: **Atrium**.
+
+* Version 3 ran Apple's spatial mixer with plain settings. macOS runs the same mixer with a tuning file that adds the room, the speaker angles and the tone. The app now loads that file.
+* macOS also does not play stereo on two virtual speakers only. It first spreads it over 5.1 channels. The app does the same with its own code, with proportions measured on macOS 27. This is what makes the sound open and not just frontal.
+* The presets Studio, Immersive, Cinema and Live, the 7.1.4 upmix, the synthetic reverb and the Height control are gone. By ear, none of them came close to the new sound. Commit `e325b23` still has them, together with a mode that has almost no delay.
+* The sound no longer starts too loud and settles later.
+* About 600 lines of code fewer.
 
 ## 3.0
 

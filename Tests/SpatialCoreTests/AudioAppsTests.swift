@@ -35,18 +35,11 @@ import Testing
         #expect(AppResolver.outermostApp(in: "/usr/sbin/systemsoundserverd") == nil)
     }
 
-    @Test func settingsFromTheSpotifyVersionStillLoad() throws {
-        let old = #"{"headTracking":true,"immersion":1.5,"preset":"cinema","height":0.5,"output":"speakers","isOn":false}"#
+    @Test func settingsOfOlderVersionsStillLoad() throws {
+        let old = #"{"headTracking":false,"immersion":1.1,"preset":"wide","height":0.5,"output":"speakers","isOn":false,"version":2}"#
         let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
-        #expect(s.preset == .direct, "direct is the standard since version 4")
-        #expect(s.immersion == 1.5 && s.height == 0.5 && s.output == .speakers && !s.isOn)
-        #expect(s.apps.isEmpty)
-    }
-
-    @Test func aRemovedPresetKeepsTheOtherSettings() throws {
-        let old = #"{"version":2,"preset":"studio","immersion":0.6,"warmth":0.3,"isOn":true}"#
-        let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
-        #expect(s.preset == .direct && s.immersion == 0.6 && s.warmth == 0.3)
+        #expect(s.immersion == 1.1 && s.output == .speakers && !s.isOn && !s.headTracking)
+        #expect(s.warmth == 0 && s.apps.isEmpty)
     }
 
     @Test @MainActor func switchingBackRemovesTheChoice() {
