@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.1
 
 * **Night mode**, a switch in the panel that is off by default. Music at low volume sounds as full as at normal volume: more lows and slightly more highs, following the equal-loudness curves of ISO 226 and the volume of the Mac, and quiet passages come up by as much as 6 dB.
 * Loud songs get quieter while it works, because the added bass needs room below full scale. The alternative would be a limiter that squashes it.
