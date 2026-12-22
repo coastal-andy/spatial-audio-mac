@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.1
+
+* Updates keep the audio permission. Every version is now signed with the same certificate, so macOS recognises an update as the same app. Coming from 4.0 or earlier, it asks one last time.
+
 ## 4.0
 
 One sound instead of five presets: **Atrium**.

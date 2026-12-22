@@ -46,7 +46,7 @@ macOS asks for two permissions:
 | System Audio Recording | Receiving the sound of other apps. Nothing is recorded or sent anywhere |
 | Motion & Fitness | Head tracking. Optional |
 
-Until the first permission is granted, everything simply plays as usual. macOS asks again after each update.
+Until the first permission is granted, everything simply plays as usual. Updates keep it. Only the step from 4.0 to a later version asks once more.
 
 ## Use
 Everything is in the menu bar panel.
@@ -84,7 +84,7 @@ If macOS's own *Spatialize Stereo* is on for an app, turn it off or switch the a
 * **Anything else:** `log stream --level info --predicate 'subsystem == "io.github.spotifyspatialaudio"'` shows what the app is doing.
 
 ## Development
-`./scripts/test.sh` runs the tests. `./scripts/release.sh` tests, builds for both processors and publishes the version in `Resources/Info.plist`.
+`./scripts/test.sh` runs the tests. `./scripts/make-certificate.sh` creates a signing certificate, so your own builds keep the audio permission too. `./scripts/release.sh` tests, builds for both processors and publishes the version in `Resources/Info.plist`.
 
 | Folder | Contents |
 | --- | --- |

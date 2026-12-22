@@ -17,7 +17,12 @@ main() {
 
     fail() { echo "$1" >&2; exit 1; }
     id_of() { /usr/bin/defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null || true; }
-    hash_of() { /usr/bin/codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+    # True if macOS takes the second app for an update of the first, and so keeps its permissions.
+    is_update() {
+        local rule
+        rule="$(/usr/bin/codesign -d -r- "$1" 2>/dev/null | sed -n 's/^.*designated => //p')"
+        [[ -n "$rule" ]] && /usr/bin/codesign --verify -R="$rule" "$2" 2>/dev/null
+    }
     running() { pgrep -f "Spatial Audio.app/Contents/MacOS/(SpatialAudio|SpotifySpatialAudio)$" >/dev/null; }
 
     [[ "$(uname -s)" == Darwin ]] || fail "This app is for macOS."
@@ -46,9 +51,9 @@ main() {
             for _ in {1..25}; do running || break; sleep 0.2; done
             running && fail "The app did not quit. Quit it from its panel and try again."
         fi
-        if [[ -e "$target" && "$(hash_of "$target")" != "$(hash_of "$new")" ]]; then
-            # macOS ties the audio permission to one exact build. Without the reset it shows the
-            # new one as allowed but delivers silence. This affects this app only.
+        if [[ -e "$target" ]] && ! is_update "$target" "$new"; then
+            # The permission belongs to a copy with another signature. Without the reset macOS
+            # shows this one as allowed but delivers silence. This affects this app only.
             tccutil reset AudioCapture "$id" >/dev/null 2>&1 || true
         fi
     fi
@@ -58,7 +63,7 @@ main() {
     echo "Installed version $(/usr/bin/defaults read "$target/Contents/Info" CFBundleShortVersionString) in $folder."
     if [[ -z "${APP_DIR:-}" ]]; then
         open "$target"
-        echo "Look for the waveform in the menu bar, then play something. macOS asks once whether the app may hear other apps."
+        echo "Look for the waveform in the menu bar, then play something. The first time, macOS asks whether the app may hear other apps."
     fi
 }
 

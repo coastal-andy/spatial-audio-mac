@@ -24,6 +24,10 @@ fi
 ARCHS="arm64 x86_64" ./scripts/build.sh
 rm -rf build/release
 mkdir -p build/release
+if /usr/bin/codesign -dv "build/Spatial Audio.app" 2>&1 | grep -q "Signature=adhoc"; then
+    echo "Not signed with a certificate, so everybody would have to allow the app again. Run scripts/make-certificate.sh." >&2
+    exit 1
+fi
 (cd build && /usr/bin/ditto -c -k --norsrc --noextattr --keepParent "Spatial Audio.app" release/SpatialAudio.zip)
 (cd build/release && shasum -a 256 SpatialAudio.zip > SpatialAudio.zip.sha256 && cat SpatialAudio.zip.sha256)
 

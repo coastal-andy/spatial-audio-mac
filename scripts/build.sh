@@ -5,8 +5,8 @@
 #   ./scripts/build.sh install    build, replace the copy in /Applications and open it
 #
 # ARCHS: processors to build for, such as "arm64 x86_64". The default is this Mac's.
-# SIGN_IDENTITY: name of a code signing certificate. The default "-" signs for this Mac only,
-# and macOS then asks for the audio permission again after each build that changed the code.
+# Signs with the certificate from scripts/make-certificate.sh, or with SIGN_IDENTITY if set.
+# Without either, macOS asks for the audio permission again after each changed build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,7 +18,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 app="$work/Spatial Audio.app"
 icon="Resources/AppIcon.png"
-identity="${SIGN_IDENTITY:--}"
+store="${SIGN_STORE:-$HOME/Library/Application Support/Spatial Audio Signing}"
+keychain="$store/signing.keychain-db"
 
 bins=()
 for arch in ${ARCHS:-$(uname -m)}; do
@@ -41,7 +42,14 @@ cp "$icon" "$set/icon_512x512.png"
 iconutil -c icns "$set" -o "$app/Contents/Resources/AppIcon.icns"
 
 xattr -cr "$app"
-/usr/bin/codesign --force --sign "$identity" --identifier "$id" "$app"
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    /usr/bin/codesign --force --sign "$SIGN_IDENTITY" --identifier "$id" "$app"
+elif [[ -e "$keychain" ]]; then
+    security unlock-keychain -p "$(cat "$store/password")" "$keychain"
+    /usr/bin/codesign --force --timestamp=none --keychain "$keychain" --sign "$(cat "$store/identity")" --identifier "$id" "$app"
+else
+    /usr/bin/codesign --force --sign - --identifier "$id" "$app"
+fi
 mkdir -p build
 rm -rf "$final"
 ditto --norsrc --noextattr "$app" "$final"
@@ -49,7 +57,12 @@ echo "Built $final"
 
 [[ "${1:-}" == install ]] || exit 0
 
-hash_of() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+# True if macOS takes the second app for an update of the first, and so keeps its permissions.
+is_update() {
+    local rule
+    rule="$(/usr/bin/codesign -d -r- "$1" 2>/dev/null | sed -n 's/^.*designated => //p')"
+    [[ -n "$rule" ]] && /usr/bin/codesign --verify -R="$rule" "$2" 2>/dev/null
+}
 id_of() { defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null || true; }
 target="/Applications/Spatial Audio.app"
 renamed="/Applications/Spotify Spatial Audio.app" # name of version 2
@@ -66,7 +79,7 @@ if running; then
     for _ in {1..25}; do running || break; sleep 0.2; done
     if running; then echo "The app did not quit. Quit it from its panel and try again." >&2; exit 1; fi
 fi
-if [[ -e "$installed" && "$identity" == "-" && "$(hash_of "$installed")" != "$(hash_of "$final")" ]]; then
+if [[ -e "$installed" ]] && ! is_update "$installed" "$final"; then
     # The old permission no longer matches this build. Without the reset macOS shows it as
     # allowed but delivers silence. This touches the permission of this app only.
     tccutil reset AudioCapture "$id" >/dev/null 2>&1 || true
