@@ -357,8 +357,8 @@ private final class MainEngine {
     }
 
     /// Apple's FFT rounds the last bit differently if its memory does not start at a multiple of
-    /// 64 bytes, which is up to the system. So main differs even from itself now and then, by
-    /// less than -80 dB. New engines get new memory. Anything that night mode leaves behind
+    /// 64 bytes, which was up to the system in main. So main differs even from itself now and
+    /// then, by less than -80 dB. New engines get new memory. Anything that night mode leaves behind
     /// would differ every time.
     private func onceIdentical(_ run: () throws -> (ArraySlice<Float>, ArraySlice<Float>)) rethrows -> Bool {
         for attempt in 1...8 {

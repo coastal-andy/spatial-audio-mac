@@ -51,6 +51,14 @@ static float lookup(row *t, int n, float x) {
     return t[n - 1][1];
 }
 
+// The FFT rounds the last bit differently if its memory does not start at a multiple of 64 bytes.
+// calloc only promises 16, so the same music could give two slightly different results.
+static float *zeros(size_t count) {
+    void *p = NULL;
+    if (posix_memalign(&p, 64, count * sizeof(float))) return NULL;
+    return memset(p, 0, count * sizeof(float));
+}
+
 ssa_upmixer *ssa_upmixer_create(double fs, bool crossover) {
     if (!(fs >= 8000 && fs <= 384000)) return NULL;
     ssa_upmixer *u = calloc(1, sizeof *u);
@@ -65,7 +73,7 @@ ssa_upmixer *ssa_upmixer_create(double fs, bool crossover) {
     u->fft = vDSP_create_fftsetup(u->log2n, kFFTRadix2);
 
     bool ok = u->fft != NULL;
-#define NEW(p, count) ok &= ((p) = calloc((count), sizeof(float))) != NULL
+#define NEW(p, count) ok &= ((p) = zeros(count)) != NULL
     NEW(u->window, u->n); NEW(u->frame, u->n); NEW(u->inL, u->n); NEW(u->inR, u->n);
     for (int c = 0; c < SSA_BED_CHANNELS; c++) { NEW(u->ola[c], u->n); NEW(u->ready[c], u->hop); }
     DSPSplitComplex *spectra[] = { &u->XL, &u->XR, &u->Y };
